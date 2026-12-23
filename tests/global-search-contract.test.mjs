@@ -47,6 +47,39 @@ test("replace all searches the complete active scope instead of the capped visib
 });
 
 
+test("startup index rebuild stays off the boot path and yields between files", () => {
+  assert.match(source, /async initialize\(\): Promise<void> \{[\s\S]*await this\.load\(\);[\s\S]*await yieldToMainThread\(\);[\s\S]*await this\.rebuildChangedFiles\(\);/);
+  assert.match(source, /function yieldToMainThread\(\): Promise<void> \{\s*return new Promise<void>\(\(resolve\) => setTimeout\(resolve, 0\)\);/);
+  const rebuild = source.slice(source.indexOf("private async performRebuild(force: boolean)"), source.indexOf("private async indexFile(file: TFile)"));
+  assert.doesNotMatch(rebuild, /Promise\.all\(/, "parsing every changed map concurrently blocks the main thread at startup");
+  assert.match(rebuild, /for \(const file of files\) \{[\s\S]*await this\.indexFile\(file\);[\s\S]*await yieldToMainThread\(\);/);
+  assert.doesNotMatch(mainSource, /await this\.searchIndex\.initialize\(\)/, "plugin onload must not await the index build");
+});
+
+test("reopening a search within the session restores the previous query, regex flag and replacement", () => {
+  assert.match(source, /export interface MindMapSearchRecallState \{[\s\S]*query: string;[\s\S]*useRegex: boolean;[\s\S]*replacement: string;/);
+  assert.match(source, /private readonly recall\?: MindMapSearchRecallState \| null/);
+  assert.match(source, /private readonly onRecallChange\?: \(state: MindMapSearchRecallState\) => void/);
+  assert.match(source, /this\.useRegex = this\.recall\?\.useRegex === true;/);
+  assert.match(source, /regexBtn\.toggleClass\("is-active", this\.useRegex\)/);
+  assert.match(source, /this\.inputEl\.value = this\.recall\?\.query \?\? ""/);
+  assert.match(source, /this\.replaceInputEl\.value = this\.recall\?\.replacement \?\? ""/);
+  assert.match(source, /this\.renderResults\(this\.inputEl\.value\);\s*window\.setTimeout\(\(\) => \{\s*this\.inputEl\.focus\(\);[\s\S]*if \(this\.inputEl\.value\) this\.inputEl\.select\(\);/);
+  assert.match(source, /private publishRecallState\(\): void \{[\s\S]*this\.onRecallChange\(\{[\s\S]*query: this\.inputEl\.value,[\s\S]*useRegex: this\.useRegex,[\s\S]*replacement: this\.replaceInputEl\.value/);
+  const closeBody = source.match(/onClose\(\): void \{[\s\S]*?\n  \}/)?.[0] ?? "";
+  assert.match(closeBody, /this\.publishRecallState\(\);\s*this\.contentEl\.empty\(\)/, "closing must persist the inputs before the DOM is released");
+  assert.doesNotMatch(source, /settings\.\w*[Ss]earchRecall/, "search recall must stay in memory instead of plugin settings");
+});
+
+test("global and map-family searches keep separate session recall and never share it", () => {
+  assert.match(mainSource, /private globalSearchRecall: MindMapSearchRecallState \| null = null/);
+  assert.match(mainSource, /private familySearchRecall: MindMapSearchRecallState \| null = null/);
+  assert.match(mainSource, /this\.globalSearchRecall,\s*\(state\) => \{ this\.globalSearchRecall = state; \}/);
+  assert.match(mainSource, /this\.familySearchRecall,\s*\(state\) => \{ this\.familySearchRecall = state; \}/);
+  const familyBlock = mainSource.slice(mainSource.indexOf("async openMapFamilySearch("), mainSource.indexOf("async rebuildGlobalSearchIndex("));
+  assert.doesNotMatch(familyBlock, /globalSearchRecall/);
+});
+
 test("global and map-family search entries share the same modal close path", () => {
   assert.match(mainSource, /openGlobalSearchAfterIndexReady\(\)[\s\S]*new GlobalMindMapSearchModal\(/);
   assert.match(mainSource, /openMapFamilySearch\(file: TFile[\s\S]*new GlobalMindMapSearchModal\(/);

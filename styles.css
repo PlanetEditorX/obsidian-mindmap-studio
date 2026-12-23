@@ -3960,8 +3960,11 @@ mjx-container.mms-node-math:not(.is-display),
 
 .mms-article-scroll-top {
   position: fixed;
-  right: 28px;
-  bottom: 28px;
+  /* 桌面默认贴右下角；移动端由下方覆盖值抬到 Obsidian 自带底部导航栏之上。 */
+  --mms-scroll-top-right: 28px;
+  --mms-scroll-top-bottom: 28px;
+  right: var(--mms-scroll-top-right);
+  bottom: var(--mms-scroll-top-bottom);
   z-index: 30;
   display: grid;
   width: 42px;
@@ -3998,6 +4001,21 @@ mjx-container.mms-node-math:not(.is-display),
 
 .mms-article-scroll-top:active {
   transform: translateY(0);
+}
+
+/* 窄屏同样上移：即使宿主没有加 is-mobile，也不会压住底部导航/手势区。 */
+@media (max-width: 720px) {
+  .mms-article-scroll-top {
+    --mms-scroll-top-right: calc(14px + env(safe-area-inset-right, 0px));
+    --mms-scroll-top-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* 移动端：避开 Obsidian 自带底部导航栏与安全区（比桌面默认高约一个导航栏高度）。 */
+body.is-mobile .mms-article-scroll-top,
+body.is-phone .mms-article-scroll-top {
+  --mms-scroll-top-right: calc(16px + env(safe-area-inset-right, 0px));
+  --mms-scroll-top-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
 }
 
 .mms-article-document-title {

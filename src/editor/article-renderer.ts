@@ -684,7 +684,8 @@ function renderArticlePager(page: HTMLElement, options: ArticleRendererOptions):
     const link = pager.createEl("button", { cls: className, attr: { type: "button" } });
     link.createSpan({ cls: "mms-article-pager-direction", text: prefix.trim() });
     link.createSpan({ cls: "mms-article-pager-title", text: entry.displayTitle || entry.title });
-    link.addEventListener("click", () => void options.callbacks.onOpenMindMap(entry.filePath, entry.nodeId));
+    // 翻页是「顺序读下一节」，应落在该节起点；已保存的阅读位置只服务于目录/父级进入。
+    link.addEventListener("click", () => void options.callbacks.onOpenMindMap(entry.filePath, entry.nodeId, true));
   };
   if (previous) addTarget("mms-article-pager-previous", previous.depth <= 1 ? "上一章 " : "上一节 ", previous);
   else pager.createSpan({ cls: "mms-article-pager-placeholder" });

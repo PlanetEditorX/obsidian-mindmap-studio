@@ -5,6 +5,7 @@
 
 import { App, Menu, Modal, Notice } from "obsidian";
 import {
+  cloneJson,
   createMindMapQuestion,
   newId,
   type MindMapContentBlock,
@@ -135,7 +136,7 @@ export class QuestionEditModal extends Modal {
     private readonly onSubmit: (question: MindMapQuestion) => void
   ) {
     super(app);
-    this.draft = JSON.parse(JSON.stringify(question ?? createMindMapQuestion())) as MindMapQuestion;
+    this.draft = cloneJson(question ?? createMindMapQuestion());
   }
 
   /** Initializes the modal surface and renders the current draft. */

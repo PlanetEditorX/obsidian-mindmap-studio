@@ -21,8 +21,11 @@ import {
 import {
   createDefaultDocument,
   applyImageUploadPatches,
+  cloneJson,
   findNode,
+  findNodeWhere,
   flattenNodes,
+  someNode,
   markdownToDocument,
   migrateLocalAssetBlocks,
   nodeContentBlocks,
@@ -63,7 +66,7 @@ import {
 } from "./settings";
 import { renderStaticMindMap, renderStaticSource } from "./render/static-render";
 import { MindMapStudioView, VIEW_TYPE_MINDMAP_STUDIO } from "./view";
-import { GlobalMindMapSearchModal, MindMapSearchIndex, type MindMapSearchResult } from "./search/global-search";
+import { GlobalMindMapSearchModal, MindMapSearchIndex, type MindMapSearchRecallState, type MindMapSearchResult } from "./search/global-search";
 import {
   articleChildStartLevel,
   articleDisplayTitle,
@@ -194,6 +197,13 @@ export default class MindMapStudioPlugin extends Plugin {
   private readonly pendingMindMapFocus = new Map<string, string>();
   /** Directory landing intents queued before TextFileView receives the parent/home file data. */
   private readonly pendingMindMapDirectory = new Map<string, { focusNodeId?: string }>();
+  /**
+   * 一次性「忽略已保存阅读位置」标记（文章分页器上一节/下一节）。
+   *
+   * 与 `pendingMindMapFocus` 同生命周期：打开前写入、`setViewData()` 创建编辑器时消费一次，
+   * 之后无论是否被消费都清空，避免泄漏到下一次普通打开。
+   */
+  private readonly pendingReadingResetPaths = new Set<string>();
   settings: MindMapStudioSettings = DEFAULT_SETTINGS;
   /** 当前会话使用的显示模式；大纲模式不会写成下次启动默认值。 */
   private activeDisplayMode: DisplayMode = DEFAULT_SETTINGS.defaultViewMode;
@@ -215,6 +225,14 @@ export default class MindMapStudioPlugin extends Plugin {
   private globalSearchModal: GlobalMindMapSearchModal | null = null;
   /** 防止同一次全局快捷键在索引 ready await 期间重复创建两个 Modal。 */
   private globalSearchLaunchPending = false;
+  /**
+   * 会话级搜索输入记忆：重新打开时延续上次关键词、正则开关与替换词。
+   *
+   * 只放内存、不写 settings：搜索词属于临时意图，Obsidian 重启后应当清空；
+   * 全局搜索与「当前导图族搜索」各自独立，避免互相覆盖。
+   */
+  private globalSearchRecall: MindMapSearchRecallState | null = null;
+  private familySearchRecall: MindMapSearchRecallState | null = null;
   private fileExplorerFilterTimer: number | null = null;
   private fileExplorerFilterFullScanPending = false;
   private readonly fileExplorerFilterRoots = new Set<Element>();
@@ -247,7 +265,13 @@ export default class MindMapStudioPlugin extends Plugin {
       articleCacheDirectory,
       normalizePath(`${articleCacheDirectory}/article-context-cache.json`)
     );
-    await this.articleContextCache.initialize();
+    // 文章上下文缓存可能达到数千万字符，`JSON.parse` 会长时间占用主线程。这里推迟到下一个宏任务：
+    // Obsidian 先完成启动装配与首帧，视图侧此刻未命中只会退回「重建文章上下文」，不会丢数据。
+    window.setTimeout(() => {
+      void this.articleContextCache.initialize().catch((error) => {
+        this.logDebug("article-context", "cache-load-failed", { error });
+      });
+    }, 0);
     this.searchIndex = new MindMapSearchIndex(this.app, normalizePath(`${pluginDir}/mindmap-search-index.json`), MINDMAP_EXTENSION);
     this.searchIndexReady = this.searchIndex.initialize();
 
@@ -555,7 +579,12 @@ export default class MindMapStudioPlugin extends Plugin {
       (result) => this.openGlobalSearchResult(result),
       () => this.searchIndex.rebuildAll(),
       (results, query, replacement, useRegex) => this.replaceAllInSearchResults(results, query, replacement, useRegex),
-      (event, details) => this.logDebug("global-search-modal", event, details)
+      (event, details) => this.logDebug("global-search-modal", event, details),
+      undefined,
+      "全局搜索思维导图",
+      "所有导图中的节点文字",
+      this.globalSearchRecall,
+      (state) => { this.globalSearchRecall = state; }
     );
     this.globalSearchModal = modal;
     modal.open();
@@ -585,7 +614,9 @@ export default class MindMapStudioPlugin extends Plugin {
       (event, details) => this.logDebug("global-search-modal", event, details),
       familyPaths,
       "搜索当前导图及子导图",
-      `“${file.basename}”及递归关联的全部子导图`
+      `“${file.basename}”及递归关联的全部子导图`,
+      this.familySearchRecall,
+      (state) => { this.familySearchRecall = state; }
     ).open();
   }
 
@@ -1175,7 +1206,7 @@ export default class MindMapStudioPlugin extends Plugin {
   private createSettingsWriter(): CoalescedJsonWriter<MindMapStudioSettings> {
     return new CoalescedJsonWriter<MindMapStudioSettings>({
       delayMs: 35,
-      snapshot: () => JSON.parse(JSON.stringify(this.settings)) as MindMapStudioSettings,
+      snapshot: () => cloneJson(this.settings),
       write: async (snapshot) => {
         await this.saveData(snapshot);
         const nextFilterSignature = fileExplorerFilterSignature(snapshot);
@@ -1514,7 +1545,7 @@ export default class MindMapStudioPlugin extends Plugin {
    * 执行“reset all settings”相关的内部逻辑。该函数封装单一职责，供所属模块或类的上层流程复用。
    */
   async resetAllSettings(): Promise<void> {
-    this.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as MindMapStudioSettings;
+    this.settings = cloneJson(DEFAULT_SETTINGS);
     this.activeDisplayMode = this.settings.defaultViewMode;
     this.runtimeDebugLog.setEnabled(false, "settings-reset");
     await this.saveSettings();
@@ -1717,7 +1748,7 @@ export default class MindMapStudioPlugin extends Plugin {
     let parentNodeId = document.navigation.parentNodeId;
     if (!parentNodeId) {
       const currentPath = normalizePath(file.path);
-      parentNodeId = flattenNodes(parentDocument.root).find((node) => {
+      parentNodeId = findNodeWhere(parentDocument.root, (node) => {
         if (!node.submap?.path) return false;
         return this.resolveMindMapFile(node.submap.path, parentFile.path)?.path === currentPath;
       })?.id;
@@ -1899,7 +1930,7 @@ export default class MindMapStudioPlugin extends Plugin {
       try {
         const parentDocument = await readFamilyDocument(parentFile);
         const currentPath = normalizePath(file.path);
-        parentNodeId = flattenNodes(parentDocument.root).find((node) => {
+        parentNodeId = findNodeWhere(parentDocument.root, (node) => {
           if (!node.submap?.path) return false;
           return this.resolveMindMapFile(node.submap.path, parentFile.path)?.path === currentPath;
         })?.id;
@@ -2064,7 +2095,7 @@ export default class MindMapStudioPlugin extends Plugin {
     if (!parentFile) return;
     const parentDocument = await this.readMindMapDocument(parentFile);
     const linkedNode = parentNodeId ? findNode(parentDocument.root, parentNodeId) : undefined;
-    const node = linkedNode ?? flattenNodes(parentDocument.root).find((candidate) => normalizePath(candidate.submap?.path ?? "") === oldPath);
+    const node = linkedNode ?? findNodeWhere(parentDocument.root, (candidate) => normalizePath(candidate.submap?.path ?? "") === oldPath);
     if (!node?.submap) return;
     node.submap.path = file.path;
     node.submap.title = file.basename;
@@ -2096,6 +2127,14 @@ export default class MindMapStudioPlugin extends Plugin {
     return nodeId;
   }
 
+  /** Returns and clears the one-shot "ignore saved reading position" flag for a file being loaded. */
+  consumePendingReadingReset(filePath: string): boolean {
+    const normalized = normalizePath(filePath);
+    const reset = this.pendingReadingResetPaths.delete(normalized);
+    if (reset) this.logDebug("navigation", "consume-pending-reading-reset", { filePath: normalized });
+    return reset;
+  }
+
   /** Returns and clears a queued directory landing intent for the file being loaded. */
   consumePendingMindMapDirectory(filePath: string): { focusNodeId?: string } | null {
     const normalized = normalizePath(filePath);
@@ -2113,23 +2152,29 @@ export default class MindMapStudioPlugin extends Plugin {
   /**
    * 打开as mind map，并保持模型、界面和持久化状态的一致性。
    *
-   * @param file 目标 Obsidian 文件对象。
-   * @param preferredLeaf 该参数用于 open as mind map 流程中的输入或控制。
-   * @param focusNodeId 该参数用于 open as mind map 流程中的输入或控制。
-   */
-  async openAsMindMap(file: TFile, preferredLeaf?: WorkspaceLeaf, focusNodeId?: string): Promise<WorkspaceLeaf> {
+    * @param file 目标 Obsidian 文件对象。
+    * @param preferredLeaf 该参数用于 open as mind map 流程中的输入或控制。
+    * @param focusNodeId 该参数用于 open as mind map 流程中的输入或控制。
+    * @param resetReadingPosition 为 true 时本次打开忽略该文件已保存的阅读位置（分页器翻页）。
+    */
+  async openAsMindMap(file: TFile, preferredLeaf?: WorkspaceLeaf, focusNodeId?: string, resetReadingPosition = false): Promise<WorkspaceLeaf> {
     const leaf = preferredLeaf ?? this.app.workspace.getLeaf(false);
-    this.logDebug("navigation", "open-view-start", { filePath: file.path, focusNodeId, preferredLeaf: Boolean(preferredLeaf), currentViewType: leaf.view.getViewType() });
+    this.logDebug("navigation", "open-view-start", { filePath: file.path, focusNodeId, resetReadingPosition, preferredLeaf: Boolean(preferredLeaf), currentViewType: leaf.view.getViewType() });
     if (focusNodeId) {
       this.pendingMindMapFocus.set(file.path, focusNodeId);
       this.logDebug("navigation", "queue-focus", { filePath: file.path, focusNodeId, queued: this.pendingMindMapFocus.size });
     }
+    // 翻页时先登记一次性标记，供 setViewData() 读取选项时跳过进度恢复；不翻页则清掉残留标记。
+    if (resetReadingPosition) this.pendingReadingResetPaths.add(normalizePath(file.path));
+    else this.pendingReadingResetPaths.delete(normalizePath(file.path));
     await leaf.setViewState({
       type: VIEW_TYPE_MINDMAP_STUDIO,
       state: { file: file.path },
       active: true
     });
     this.app.workspace.revealLeaf(leaf);
+    // 未被 setViewData() 消费（例如同文件复用、未新建视图）时立即清空，绝不泄漏到下一次打开。
+    this.pendingReadingResetPaths.delete(normalizePath(file.path));
     this.logDebug("navigation", "open-view-state-complete", { filePath: file.path, focusNodeId, viewType: leaf.view.getViewType(), pendingStillQueued: this.pendingMindMapFocus.get(file.path) === focusNodeId });
     if (focusNodeId && this.pendingMindMapFocus.get(file.path) === focusNodeId) {
       this.pendingMindMapFocus.delete(file.path);
@@ -2245,7 +2290,7 @@ export default class MindMapStudioPlugin extends Plugin {
     const target = this.app.vault.getAbstractFileByPath(normalized);
     if (!(target instanceof TFile)) return false;
     const referencedInDocument = (document: MindMapDocument): boolean =>
-      flattenNodes(document.root).some((node) => nodeContentBlocks(node).some((block) =>
+      someNode(document.root, (node) => nodeContentBlocks(node).some((block) =>
         (block.type === "file" && block.source === normalized)
         || (block.type === "image" && block.localSource === normalized)));
     const current = this.app.vault.getAbstractFileByPath(currentMindMapPath);
@@ -2734,7 +2779,7 @@ export default class MindMapStudioPlugin extends Plugin {
       if (file.extension.toLowerCase() !== MINDMAP_EXTENSION) continue;
       try {
         const document = parseDocument(await this.app.vault.cachedRead(file), file.basename);
-        const referenced = flattenNodes(document.root).some((node) => nodeContentBlocks(node).some((block) => {
+        const referenced = someNode(document.root, (node) => nodeContentBlocks(node).some((block) => {
           if (block.type !== "image") return false;
           if (pending.hash && block.contentHash === pending.hash) return true;
           return block.source === pending.url || (block.remoteSources ?? []).some((source) => source.url === pending.url);
@@ -2761,7 +2806,7 @@ export default class MindMapStudioPlugin extends Plugin {
   /** Returns whether one document still references an image by SHA-256 or any remote URL. */
   private documentReferencesImage(document: MindMapDocument, image: MindMapImageContentBlock): boolean {
     const urls = new Set([image.source, ...(image.remoteSources ?? []).map((source) => source.url)].filter((value) => /^https?:\/\//i.test(value)));
-    return flattenNodes(document.root).some((node) => nodeContentBlocks(node).some((block) => {
+    return someNode(document.root, (node) => nodeContentBlocks(node).some((block) => {
       if (block.type !== "image") return false;
       if (image.contentHash && block.contentHash === image.contentHash) return true;
       return urls.has(block.source) || (block.remoteSources ?? []).some((source) => urls.has(source.url));
@@ -3109,7 +3154,7 @@ export default class MindMapStudioPlugin extends Plugin {
     const current = this.app.vault.getAbstractFileByPath(currentMindMapPath);
     if (current instanceof TFile) {
       const doc = parseDocument(await this.app.vault.read(current), current.basename);
-      const stillUsed = flattenNodes(doc.root).some((node) => nodeContentBlocks(node).some((block) =>
+      const stillUsed = someNode(doc.root, (node) => nodeContentBlocks(node).some((block) =>
         block.type === "image" && block.id !== blockId && (block.source === normalized || block.localSource === normalized)));
       if (stillUsed) return false;
     }
@@ -3166,14 +3211,14 @@ export default class MindMapStudioPlugin extends Plugin {
     const title = (nodePlainText(node) || "子导图").trim();
     const document = this.createConfiguredDocument(title);
     if (includeNodeContent) {
-      document.root.children = JSON.parse(JSON.stringify(node.children)) as MindMapNode[];
-      if (node.content) document.root.content = JSON.parse(JSON.stringify(node.content)) as MindMapNode["content"];
-      if (node.richText) document.root.richText = JSON.parse(JSON.stringify(node.richText));
+      document.root.children = cloneJson(node.children);
+      if (node.content) document.root.content = cloneJson(node.content);
+      if (node.richText) document.root.richText = cloneJson(node.richText);
       document.root.note = node.note;
       document.root.tags = node.tags?.slice();
       document.root.icon = node.icon;
-      if (node.code) document.root.code = JSON.parse(JSON.stringify(node.code));
-      if (node.table) document.root.table = JSON.parse(JSON.stringify(node.table));
+      if (node.code) document.root.code = cloneJson(node.code);
+      if (node.table) document.root.table = cloneJson(node.table);
     } else {
       // A newly created child map should behave like a normal new document:
       // keep the two default starter branches ("主题 1" and "主题 2") while
@@ -3234,7 +3279,7 @@ export default class MindMapStudioPlugin extends Plugin {
    * @param preferredLeaf 该参数用于 open mind map path 流程中的输入或控制。
    * @param focusNodeId 该参数用于 open mind map path 流程中的输入或控制。
    */
-  async openMindMapPath(path: string, sourcePath = "", preferredLeaf?: WorkspaceLeaf, focusNodeId?: string): Promise<void> {
+  async openMindMapPath(path: string, sourcePath = "", preferredLeaf?: WorkspaceLeaf, focusNodeId?: string, resetReadingPosition = false): Promise<void> {
     const normalized = normalizePath(path.replace(/^\[\[|\]\]$/g, ""));
     this.logDebug("navigation", "open-path-request", { path, normalized, sourcePath, focusNodeId });
     const direct = this.app.vault.getAbstractFileByPath(normalized);
@@ -3245,8 +3290,8 @@ export default class MindMapStudioPlugin extends Plugin {
       return;
     }
     const resolvedFocusNodeId = await this.resolveNavigationFocusNode(resolved, sourcePath, focusNodeId);
-    this.logDebug("navigation", "open-path-resolved", { targetPath: resolved.path, requestedFocusNodeId: focusNodeId, resolvedFocusNodeId });
-    await this.openAsMindMap(resolved, preferredLeaf, resolvedFocusNodeId);
+    this.logDebug("navigation", "open-path-resolved", { targetPath: resolved.path, requestedFocusNodeId: focusNodeId, resolvedFocusNodeId, resetReadingPosition });
+    await this.openAsMindMap(resolved, preferredLeaf, resolvedFocusNodeId, resetReadingPosition);
   }
 
   /** Opens a parent/home map as its generated directory without treating the mount node as an article chapter target. */
@@ -3302,7 +3347,7 @@ export default class MindMapStudioPlugin extends Plugin {
             return declaredNodeId;
           }
         }
-        const mountNode = flattenNodes(targetDocument.root).find((node) => {
+        const mountNode = findNodeWhere(targetDocument.root, (node) => {
           if (!node.submap?.path) return false;
           return this.resolveMindMapFile(node.submap.path, targetFile.path)?.path === sourceFile.path;
         });
@@ -3677,7 +3722,7 @@ export default class MindMapStudioPlugin extends Plugin {
     // 合并前把子导图引用的本地图片与文件迁移回父导图自己的资源目录并改写引用，
     // 子导图删除后旧附件一并回收，父导图保持自包含、独立。
     await this.migrateSubmapAssets(submapDoc, parentFile, true);
-    const merged = JSON.parse(JSON.stringify(submapDoc.root.children)) as MindMapNode[];
+    const merged = cloneJson(submapDoc.root.children);
     (targetNode as MindMapNode).children.push(...merged);
     (targetNode as MindMapNode).submap = undefined;
     await this.app.vault.modify(parentFile, serializeDocument(parentDoc));

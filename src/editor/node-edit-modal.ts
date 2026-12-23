@@ -3,6 +3,7 @@
  */
 import { App, Menu, Modal, Notice, setIcon } from "obsidian";
 import {
+  cloneJson,
   imageSourceCandidates,
   newId,
   type ArticleNumberingMode,
@@ -149,7 +150,7 @@ export class NodeEditModal extends Modal {
       text: "节点内容由可排序的文字、图片、表格和代码块组成，可按需要组合和调整顺序。"
     });
 
-    let workingBlocks: MindMapContentBlock[] = JSON.parse(JSON.stringify(nodeContentBlocks(this.node))) as MindMapContentBlock[];
+    let workingBlocks: MindMapContentBlock[] = cloneJson(nodeContentBlocks(this.node));
     if (!workingBlocks.length) workingBlocks = [{ id: newId(), type: "text", text: "新节点" }];
     let scheduleAutoSave: () => void = () => undefined;
     const pendingAutoUploads = new Map<string, { path: string; filename: string }>();
@@ -160,7 +161,7 @@ export class NodeEditModal extends Modal {
     /** 当前聚焦的文字块 id（“插入 LaTeX 公式”写回目标）；无焦点时退回第一个文字块。 */
     let activeTextBlockId: string | undefined = workingBlocks.find((block): block is MindMapTextContentBlock => block.type === "text")?.id;
 
-    const cloneBlocks = (): MindMapContentBlock[] => JSON.parse(JSON.stringify(workingBlocks)) as MindMapContentBlock[];
+    const cloneBlocks = (): MindMapContentBlock[] => cloneJson(workingBlocks);
     /** 从工作块列表移除一个块；文件块引用被删除后进入插件层 60 秒延迟回收。 */
     const removeWorkingBlock = (blockId: string): void => {
       const currentIndex = workingBlocks.findIndex((item) => item.id === blockId);
@@ -536,7 +537,7 @@ export class NodeEditModal extends Modal {
       this.externalNodeHandler = (event: Event): void => {
         const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
         if (detail?.nodeId !== this.node.id) return;
-        workingBlocks = JSON.parse(JSON.stringify(nodeContentBlocks(this.node))) as MindMapContentBlock[];
+        workingBlocks = cloneJson(nodeContentBlocks(this.node));
         renderBlocks();
       };
       this.panelHost.addEventListener("mms-inline-node-change", this.externalNodeHandler);

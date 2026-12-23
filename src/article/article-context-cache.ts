@@ -3,7 +3,7 @@
  * @description 文章族上下文与已解析文档的同步内存缓存、依赖版本校验和插件私有 JSON 持久化。
  */
 
-import { normalizeDocument, type MindMapDocument } from "../core/model";
+import { cloneJson, normalizeDocument, type MindMapDocument } from "../core/model";
 import type { ArticlePageNavigation, ArticleTocEntry, ReadingSection } from "./modes";
 
 export const ARTICLE_CONTEXT_CACHE_SCHEMA_VERSION = 1;
@@ -63,12 +63,6 @@ interface MindMapDocumentCacheEntry {
 /** 将 Windows 或重复分隔符路径规范为仓库相对路径。 */
 export function normalizeArticleContextCachePath(value: string): string {
   return value.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
-}
-
-/** 克隆纯 JSON 领域对象；现代 Obsidian 优先使用原生 structuredClone。 */
-function cloneJsonValue<T>(value: T): T {
-  if (typeof structuredClone === "function") return structuredClone(value);
-  return JSON.parse(JSON.stringify(value)) as T;
 }
 
 /** 判断外部 JSON 值是否为普通对象。 */
@@ -211,6 +205,8 @@ export class ArticleContextCacheStore {
   private requestedPersistRevision = 0;
   private persistedRevision = 0;
   private persistRunner: Promise<void> | null = null;
+  /** 磁盘预载只执行一次；启动阶段可以推迟它而不影响后续写入。 */
+  private loadPromise: Promise<void> | null = null;
 
   /** 创建一个以插件私有 JSON 文件为后端的有界缓存。 */
   constructor(
@@ -219,9 +215,19 @@ export class ArticleContextCacheStore {
     private readonly cacheFile: string
   ) {}
 
-  /** 从磁盘预载最近使用的有效快照；异常缓存会被忽略而不会阻断插件启动。 */
-  async initialize(): Promise<void> {
-    this.entries.clear();
+  /**
+   * 从磁盘预载最近使用的有效快照；异常缓存会被忽略而不会阻断插件启动。
+   *
+   * 预载可以被推迟到启动之后（缓存文件可能达到数千万字符，`JSON.parse` 会长时间占用主线程），
+   * 因此这里必须满足两条约束：只加载一次；加载期间已经写入内存的新条目不会被磁盘旧快照覆盖。
+   */
+  initialize(): Promise<void> {
+    if (!this.loadPromise) this.loadPromise = this.loadPersistedEntries();
+    return this.loadPromise;
+  }
+
+  /** 真正读取并解析持久缓存；失败只告警，不影响已存在的内存条目。 */
+  private async loadPersistedEntries(): Promise<void> {
     try {
       if (!await this.adapter.exists(this.cacheFile)) return;
       const source = await this.adapter.read(this.cacheFile);
@@ -241,10 +247,12 @@ export class ArticleContextCacheStore {
         selected.push(snapshot);
         characters += size;
       }
-      for (const snapshot of selected.reverse()) this.entries.set(snapshot.filePath, snapshot);
+      for (const snapshot of selected.reverse()) {
+        // 预载是异步的：期间视图可能已经写入更新的内存条目，磁盘旧快照不得覆盖它。
+        if (!this.entries.has(snapshot.filePath)) this.entries.set(snapshot.filePath, snapshot);
+      }
     } catch (error) {
       console.warn("MindMap Studio article context cache load failed", error);
-      this.entries.clear();
     }
   }
 
@@ -273,7 +281,7 @@ export class ArticleContextCacheStore {
     this.entries.delete(normalizedPath);
     this.entries.set(normalizedPath, snapshot);
     if (newestPath !== normalizedPath) this.markDirty();
-    return cloneJsonValue(snapshot.context);
+    return cloneJson(snapshot.context);
   }
 
   /** 写入一次完整文章族构建结果和构建结束时确认过的全部依赖版本。 */
@@ -295,7 +303,7 @@ export class ArticleContextCacheStore {
       cacheRevision: ARTICLE_CONTEXT_CACHE_REVISION,
       filePath: normalizedPath,
       dependencies: Array.from(uniqueDependencies.values()),
-      context: cloneJsonValue(context),
+      context: cloneJson(context),
       updatedAt: now,
       lastAccessedAt: now
     };
@@ -365,6 +373,8 @@ export class ArticleContextCacheStore {
 
   /** 串行保存最新稳定快照，写入期间的新变化合并到下一轮。 */
   private async runPersistLoop(): Promise<void> {
+    // 预载尚未完成时先等它结束：否则首轮写入只会包含刚 put 的新条目，把磁盘上的其余快照覆盖掉。
+    if (this.loadPromise) await this.loadPromise.catch(() => undefined);
     while (this.persistedRevision < this.requestedPersistRevision) {
       const targetRevision = this.requestedPersistRevision;
       const content = JSON.stringify({
@@ -423,7 +433,7 @@ export class MindMapDocumentCache {
     }
     this.entries.delete(path);
     this.entries.set(path, entry);
-    return cloneJsonValue(entry.document);
+      return cloneJson(entry.document);
   }
 
   /** 保存一个解析后的文档副本，并维持固定 LRU 容量。 */
@@ -432,7 +442,7 @@ export class MindMapDocumentCache {
     this.entries.delete(path);
     this.entries.set(path, {
       revision: { ...revision, path },
-      document: cloneJsonValue(document)
+        document: cloneJson(document)
     });
     while (this.entries.size > MAX_DOCUMENT_CACHE_ENTRIES) {
       const oldest = this.entries.keys().next().value as string | undefined;

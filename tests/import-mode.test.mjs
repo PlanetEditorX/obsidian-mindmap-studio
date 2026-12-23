@@ -80,6 +80,15 @@ test("file import defaults to a child branch and keeps replacement explicit", ()
 });
 
 
+test("pasted Markdown text can be imported without first saving a file", () => {
+  assert.match(modalSource, /const importMarkdownButton = actions\.createEl\("button", \{ text: "导入 Markdown 文本"/);
+  assert.match(modalSource, /importMarkdownButton\.addEventListener\("click", \(\) => \{[\s\S]*const source = textarea\.value\.trim\(\);[\s\S]*请先在文本框中粘贴 Markdown 内容/);
+  assert.match(modalSource, /if \(source\.startsWith\("\{"\)\) \{[\s\S]*当前内容看起来是 JSON，请使用「导入 JSON」/);
+  assert.match(modalSource, /const imported = markdownToDocument\(source, this\.document\.title\);[\s\S]*setAllBranchesCollapsed\(imported\.root, true\);[\s\S]*applyImport\(imported\)/);
+  const readOnlyBlock = modalSource.match(/if \(!this\.canImport\) \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  assert.match(readOnlyBlock, /importMarkdownButton\.remove\(\)/, "read-only mode must hide the Markdown text import entry");
+});
+
 test("XMind import extracts archive images and keeps LaTeX as content blocks", () => {
   assert.match(importExportSource, /export async function xmindToImportResult\(source: ArrayBuffer/);
   assert.match(importExportSource, /collectXMindEquations\(topic\)/);

@@ -46,6 +46,15 @@ npm run verify
 
 `src/utils/` 不依赖 Obsidian API，适合放置确定性转换和输入校验。新增纯函数时应同步增加 `tests/*.test.mjs` 测试，不要把可测试逻辑重新塞回 `main.ts`。
 
+### 性能约定（大文档）
+
+- 树遍历按需求选 API：需要完整有序列表才用 `flattenNodes()`；只判断是否存在用 `someNode()` / `everyNode()`；按谓词取第一个节点用 `findNodeWhere()`；按 id 查找用 `findNode()` / `findParent()`。`flattenNodes(...).some(...)` 与 `flattenNodes(...).find(...)` 是禁止写法（先物化整棵树再丢弃提前退出）。
+- 领域对象深拷贝统一用 `model.ts` 的 `cloneJson()`（`structuredClone` 优先），不要手写 `JSON.parse(JSON.stringify(...))`。
+- 求数组边界、聚合数值用单次循环，不要用 `Math.min(...array)` / `Math.max(...array)`：先物化数组，超大文档下还会撞上展开实参上限。
+- 每秒可能触发多次的写回路径（行内打字、拖动、滚动）只同步更新模型和 DOM，宿主通知必须合并或防抖；`onChange` 会做整份文档深拷贝与序列化。
+- `onload()` 不得 `await` 大型持久缓存的解析（文章上下文缓存可达数千万字符），也不得 `await` 搜索索引重建；两者都必须让出主线程，批量解析要逐项串行并在项目之间 `await` 让出（参考 `performRebuild()`）。判定解析成本高的操作时，先问「是不是同步 `JSON.parse` / 规范化」。
+- 新增专项测试时优先断言行为（短路次数、边界数值、克隆隔离），仅在无法直接观测时用源码契约断言。
+
 ## TypeScript 规范
 
 - 保持 `noImplicitAny`、`strictNullChecks`、`noImplicitReturns` 和 `noFallthroughCasesInSwitch`。

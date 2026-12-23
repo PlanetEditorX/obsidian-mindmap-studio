@@ -104,6 +104,64 @@ test("findAncestors returns the path from root to the parent of the target node"
   assert.equal(notFoundAncestors.length, 0);
 });
 
+test("walkNodes stops immediately when the visitor returns true", () => {
+  const root = createNode("root", [
+    createNode("a"),
+    createNode("b"),
+    createNode("c")
+  ]);
+
+  const visited = [];
+  nodeTree.walkNodes(root, (node) => {
+    visited.push(node.id);
+    return node.id === "a";
+  });
+
+  assert.deepEqual(visited, ["root", "a"]);
+});
+
+test("someNode and findNodeWhere short-circuit on the first match", () => {
+  const root = createNode("root", [
+    createNode("a"),
+    createNode("b"),
+    createNode("c")
+  ]);
+
+  let predicateCalls = 0;
+  const matched = nodeTree.someNode(root, (node) => {
+    predicateCalls += 1;
+    return node.id === "b";
+  });
+  assert.equal(matched, true);
+  assert.equal(predicateCalls, 3, "traversal must stop right after the match instead of scanning the rest");
+  assert.equal(nodeTree.someNode(root, () => false), false);
+
+  let findCalls = 0;
+  const found = nodeTree.findNodeWhere(root, (node) => {
+    findCalls += 1;
+    return node.id === "a";
+  });
+  assert.equal(found?.id, "a");
+  assert.equal(findCalls, 2);
+  assert.equal(nodeTree.findNodeWhere(root, () => false), null);
+});
+
+test("everyNode stops at the first non-matching node", () => {
+  const root = createNode("root", [
+    createNode("a"),
+    createNode("b")
+  ]);
+
+  let predicateCalls = 0;
+  const allMatch = nodeTree.everyNode(root, (node) => {
+    predicateCalls += 1;
+    return node.id !== "a";
+  });
+  assert.equal(allMatch, false);
+  assert.equal(predicateCalls, 2);
+  assert.equal(nodeTree.everyNode(root, () => true), true);
+});
+
 test("containsNode checks if a node exists in the tree", () => {
   const root = createNode("root", [createNode("a")]);
 

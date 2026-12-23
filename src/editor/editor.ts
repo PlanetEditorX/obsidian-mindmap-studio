@@ -9,6 +9,7 @@ import { App, Menu, Notice, setIcon } from "obsidian";
 import {
   buildNodeTreeIndex,
   cloneDocument,
+  cloneJson,
   cloneNodeWithFreshIds,
   childrenToTable,
   createNode,
@@ -17,6 +18,7 @@ import {
   extractFirstWikiLink,
   findAncestors,
   flattenNodes,
+  someNode,
   indexedAncestors,
   indexedHasAncestor,
   indexedHasAnyAncestor,
@@ -138,6 +140,15 @@ interface ScreenshotInsertionTarget {
 /** Visual grouping used to keep related toolbar actions together after filtering. */
 /** 已缓存修订序列化的抽样校验间隔（毫秒），避免大型导图频繁承担全量序列化成本。 */
 const SNAPSHOT_CACHE_ASSERTION_INTERVAL_MS = 10_000;
+/**
+ * 行内输入的宿主通知防抖间隔（毫秒）。
+ *
+ * 每次按键都会同步写回模型，但宿主通知需要整份文档的深拷贝与序列化；逐键通知会让打字成本
+ * 与文档体积成正比。这里只合并宿主通知：模型、撤销快照和界面刷新保持同步。
+ */
+const INLINE_CONTENT_NOTIFY_DELAY_MS = 180;
+/** 连续输入时的最长通知等待（毫秒），保证长时间不间断打字也会定期把状态交给宿主保存。 */
+const INLINE_CONTENT_NOTIFY_MAX_WAIT_MS = 1_000;
 
 const TOOLBAR_GROUPS: Readonly<Record<ToolbarItemId, string>> = {
   lock: "access",
@@ -284,6 +295,9 @@ export class MindMapEditor {
   private readOnly: boolean;
   private readonly imageLoadTimers = new Set<number>();
   private inlineEditingId: string | null = null;
+  /** 待发送的行内内容变更通知；模型已是最新，只延迟宿主通知与深拷贝。 */
+  private inlineContentNotifyTimer: number | null = null;
+  private inlineContentNotifyFirstScheduledAt = 0;
   private activeArticleBlock: { nodeId: string; blockId: string } | null = null;
   private pendingArticleClickMove: ArticleClickMove | null = null;
   private readingLocationTimer: number | null = null;
@@ -464,6 +478,9 @@ export class MindMapEditor {
    */
   destroy(): void {
     this.clearImageLoadTimers();
+    // 宿主会在调用 destroy 前重新赋值视图文档，这里丢弃未发送的行内通知，
+    // 避免把即将被替换的旧文档回写出去。
+    this.cancelInlineContentNotify();
     this.rememberCurrentLocation(this.currentMode, true);
     if (this.readingLocationTimer !== null) window.clearTimeout(this.readingLocationTimer);
     if (this.readingCaptureTimer !== null) window.clearTimeout(this.readingCaptureTimer);
@@ -526,6 +543,7 @@ export class MindMapEditor {
     if (options) this.options = options;
     if (fileChanged) this.lastReadingLocation = this.options.readingLocation;
     this.callbacks.onDebugLog("view", "editor-set-document", { previousFilePath, nextFilePath, fileChanged, resetHistory, readingLocationNodeId: this.lastReadingLocation?.nodeIds[0] });
+    this.cancelInlineContentNotify();
     this.document = cloneDocument(document);
     this.documentSnapshotJson = null;
     this.currentMode = this.resolveMode(this.options.defaultViewMode);
@@ -1387,8 +1405,48 @@ export class MindMapEditor {
     return this.document.view ? { ...this.document.view } : undefined;
   }
 
+  /**
+   * 只安排一次行内内容变更的宿主通知。
+   *
+   * 模型、撤销快照与节点 DOM 已在按键时同步更新，这里合并的是宿主通知本身
+   *（整份文档深拷贝 + 序列化 + 保存调度）。连续输入时按最短间隔合并，
+   * 超过最长等待强制发送，避免长时间打字一直没有保存点。
+   */
+  private scheduleInlineContentNotify(): void {
+    const now = Date.now();
+    if (this.inlineContentNotifyTimer === null) this.inlineContentNotifyFirstScheduledAt = now;
+    else window.clearTimeout(this.inlineContentNotifyTimer);
+    if (now - this.inlineContentNotifyFirstScheduledAt >= INLINE_CONTENT_NOTIFY_MAX_WAIT_MS) {
+      this.inlineContentNotifyTimer = null;
+      this.notifyDocumentChange("content");
+      return;
+    }
+    this.inlineContentNotifyTimer = window.setTimeout(() => {
+      this.inlineContentNotifyTimer = null;
+      this.notifyDocumentChange("content");
+    }, INLINE_CONTENT_NOTIFY_DELAY_MS);
+  }
+
+  /** 立即发送尚在等待的行内内容变更通知；编辑结束时保证宿主拿到最终文字。 */
+  private flushInlineContentNotify(): void {
+    if (this.inlineContentNotifyTimer === null) return;
+    window.clearTimeout(this.inlineContentNotifyTimer);
+    this.inlineContentNotifyTimer = null;
+    this.notifyDocumentChange("content");
+  }
+
+  /** 丢弃尚在等待的行内通知；编辑器销毁或文档被整体替换时避免把旧文档回写给宿主。 */
+  private cancelInlineContentNotify(): void {
+    if (this.inlineContentNotifyTimer === null) return;
+    window.clearTimeout(this.inlineContentNotifyTimer);
+    this.inlineContentNotifyTimer = null;
+  }
+
   /** Sends one document snapshot to the host together with the minimum article-context work it requires. */
   private notifyDocumentChange(articleContextImpact: ArticleContextChangeImpact = "structure"): void {
+    // 结构变更、撤销重做等通知会携带当前最新模型，直接取代尚在等待的行内通知，
+    // 保证宿主只收到一次、且内容完整的最新快照。
+    this.cancelInlineContentNotify();
     // 每次文档变化后同步当前引用的附件路径，取消仍在文档中的延迟删除任务
     //（覆盖撤销、重做、粘贴恢复、内容块重排等一切引用恢复场景）。
     // 只有确实存在待回收附件时才需要这次全树扫描：没有待删任务时取消操作本身是空操作，
@@ -1459,7 +1517,7 @@ export class MindMapEditor {
   cleanEmptyNodes(): number {
     if (this.readOnly) return 0;
     const root = this.document.root;
-    if (!flattenNodes(root).some((node) => node !== root && isNodeEmpty(node))) return 0;
+    if (!someNode(root, (node) => node !== root && isNodeEmpty(node))) return 0;
     let removed = 0;
     this.mutate(() => {
       removed = removeEmptyNodes(root);
@@ -3869,8 +3927,8 @@ export class MindMapEditor {
       initialWindowByteBudget: this.options.articleContextCacheHit ? ARTICLE_RENDER_CACHE_HIT_WINDOW_BYTES : undefined,
       callbacks: {
         ...this.callbacks,
-        onOpenMindMap: (path: string, focusNodeId?: string) => this.navigateWithTransition(
-          () => this.callbacks.onOpenMindMap(path, focusNodeId)
+        onOpenMindMap: (path: string, focusNodeId?: string, startAtSectionTop = false) => this.navigateWithTransition(
+          () => this.callbacks.onOpenMindMap(path, focusNodeId, startAtSectionTop)
         ),
         onOpenArticleDirectory: (path: string, focusNodeId?: string) => this.navigateWithTransition(
           () => this.callbacks.onOpenArticleDirectory(path, focusNodeId),
@@ -4772,7 +4830,7 @@ export class MindMapEditor {
       node.content = blocks;
       syncNodeContentFields(node);
       if (node.id === this.document.root.id && values.text) this.document.title = values.text;
-      this.notifyDocumentChange("content");
+      this.scheduleInlineContentNotify();
       this.markSaving();
       this.viewportEl.dispatchEvent(new CustomEvent("mms-inline-node-change", { detail: { nodeId } }));
     };
@@ -5003,6 +5061,7 @@ export class MindMapEditor {
       window.removeEventListener("keyup", windowShortcutFallback, true);
       document.removeEventListener("selectionchange", selectionChange);
       save();
+      this.flushInlineContentNotify();
       formatBar.remove();
       if (!this.nodeById(node.id)) return;
       editor!.contentEditable = "false";
@@ -7411,7 +7470,7 @@ export class MindMapEditor {
     const blocks = nodeContentBlocks(node);
     const removed = blocks.find((block): block is MindMapImageContentBlock => block.type === "image" && block.id === blockId);
     if (!removed) return;
-    const removedSnapshot = JSON.parse(JSON.stringify(removed)) as MindMapImageContentBlock;
+    const removedSnapshot = cloneJson(removed);
     if (preserveRenderedView) {
       this.commitImagePreviewSourceChange(nodeId, blockId, () => {
         replaceNodeContentBlocks(node, blocks.filter((block) => block.id !== blockId));

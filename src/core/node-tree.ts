@@ -83,39 +83,80 @@ export function indexedHasAnyAncestor(index: NodeTreeIndex, id: string, ancestor
  * 使用显式栈而非递归：极深的节点链在递归写法下会触发
  * `RangeError: Maximum call stack size exceeded`，显式栈让遍历成本与节点深度解耦。
  * 入栈顺序按子节点逆序，出栈后仍是父节点先于子节点、同级从左到右的稳定前序遍历。
+ *
+ * 访问器返回 `true` 时立即终止遍历，供查找与存在性判断短路，避免为一次命中走完整棵树。
  */
-export function walkNodes(root: MindMapNode, visitor: (node: MindMapNode, parent: MindMapNode | null) => void): void {
+export function walkNodes(root: MindMapNode, visitor: (node: MindMapNode, parent: MindMapNode | null) => boolean | void): void {
   const stack: Array<{ node: MindMapNode; parent: MindMapNode | null }> = [{ node: root, parent: null }];
   while (stack.length) {
     const { node, parent } = stack.pop()!;
-    visitor(node, parent);
+    if (visitor(node, parent) === true) return;
     for (let index = node.children.length - 1; index >= 0; index -= 1) {
       stack.push({ node: node.children[index]!, parent: node });
     }
   }
 }
 
-/** 按深度优先顺序展平节点树。 */
-export function flattenNodes(root: MindMapNode): MindMapNode[] {
-  const nodes: MindMapNode[] = [];
-  walkNodes(root, (node) => nodes.push(node));
-  return nodes;
+/** 判断节点树中是否存在满足条件的节点；命中后立即停止遍历。 */
+export function someNode(root: MindMapNode, predicate: (node: MindMapNode) => boolean): boolean {
+  let matched = false;
+  walkNodes(root, (node) => {
+    if (!predicate(node)) return false;
+    matched = true;
+    return true;
+  });
+  return matched;
 }
 
-/** 按稳定标识查找节点。 */
-export function findNode(root: MindMapNode, id: string): MindMapNode | null {
+/** 返回第一个满足条件的节点；命中后立即停止遍历，避免为一次命中物化整棵树。 */
+export function findNodeWhere(root: MindMapNode, predicate: (node: MindMapNode) => boolean): MindMapNode | null {
   let result: MindMapNode | null = null;
   walkNodes(root, (node) => {
-    if (node.id === id) result = node;
+    if (!predicate(node)) return false;
+    result = node;
+    return true;
   });
   return result;
 }
 
-/** 查找指定节点的直接父节点。 */
+/** 判断节点树中是否全部节点都满足条件；遇到不满足的节点立即停止遍历。 */
+export function everyNode(root: MindMapNode, predicate: (node: MindMapNode) => boolean): boolean {
+  let allMatched = true;
+  walkNodes(root, (node) => {
+    if (predicate(node)) return false;
+    allMatched = false;
+    return true;
+  });
+  return allMatched;
+}
+
+/** 按深度优先顺序展平节点树。 */
+export function flattenNodes(root: MindMapNode): MindMapNode[] {
+  const nodes: MindMapNode[] = [];
+  walkNodes(root, (node) => {
+    nodes.push(node);
+  });
+  return nodes;
+}
+
+/** 按稳定标识查找节点；命中后立即停止遍历。 */
+export function findNode(root: MindMapNode, id: string): MindMapNode | null {
+  let result: MindMapNode | null = null;
+  walkNodes(root, (node) => {
+    if (node.id !== id) return false;
+    result = node;
+    return true;
+  });
+  return result;
+}
+
+/** 查找指定节点的直接父节点；命中后立即停止遍历。 */
 export function findParent(root: MindMapNode, id: string): MindMapNode | null {
   let result: MindMapNode | null = null;
   walkNodes(root, (node, parent) => {
-    if (node.id === id) result = parent;
+    if (node.id !== id) return false;
+    result = parent;
+    return true;
   });
   return result;
 }

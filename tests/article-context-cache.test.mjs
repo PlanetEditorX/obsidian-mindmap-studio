@@ -139,6 +139,54 @@ test("mind map document cache is revision-aware and returns editable clones", as
   }
 });
 
+test("deferred preload merges persisted entries without overwriting entries written before it finishes", async () => {
+  const { module, cleanup } = await loadTypeScriptModules(graph, cacheModulePath);
+  const previousWindow = globalThis.window;
+  globalThis.window = globalThis;
+  try {
+    const rootContext = context("book/root.mindmap");
+    rootContext.readingSections = [{ filePath: "book/root.mindmap", document: document("书"), baseDepth: 0 }];
+    const stored = JSON.stringify({
+      schemaVersion: module.ARTICLE_CONTEXT_CACHE_SCHEMA_VERSION,
+      entries: [{
+        schemaVersion: module.ARTICLE_CONTEXT_CACHE_SCHEMA_VERSION,
+        cacheRevision: module.ARTICLE_CONTEXT_CACHE_REVISION,
+        filePath: "book/root.mindmap",
+        dependencies: [revisions["book/root.mindmap"]],
+        context: rootContext,
+        updatedAt: 1,
+        lastAccessedAt: 1
+      }]
+    });
+    let readCalls = 0;
+    let releaseRead;
+    const readGate = new Promise((resolve) => { releaseRead = resolve; });
+    const adapter = {
+      async exists() { return true; },
+      async read() { readCalls += 1; await readGate; return stored; },
+      async write() {},
+      async mkdir() {}
+    };
+    const store = new module.ArticleContextCacheStore(adapter, "cache", "cache/article-context-cache.json");
+    const loading = store.initialize();
+    // 预载仍是异步的：此时视图可能已经写入更新的内存条目。
+    store.put("book/chapter.mindmap", context(), Object.values(revisions));
+    assert.equal(store.get("book/chapter.mindmap", (filePath) => revisions[filePath] ?? null)?.tocEntries.length, 1);
+
+    releaseRead();
+    await loading;
+    assert.equal(readCalls, 1, "deferred preload must run once");
+    await store.initialize();
+    assert.equal(readCalls, 1, "repeated initialize() must not read the cache file again");
+
+    assert.equal(store.get("book/chapter.mindmap", (filePath) => revisions[filePath] ?? null)?.tocEntries.length, 1, "entries written during preload must survive");
+    assert.ok(store.get("book/root.mindmap", (filePath) => revisions[filePath] ?? null), "persisted entries must still be merged in");
+  } finally {
+    globalThis.window = previousWindow;
+    await cleanup();
+  }
+});
+
 test("persistent article context rejects sections that are not covered by dependency revisions", async () => {
   const { module, cleanup } = await loadTypeScriptModules(graph, cacheModulePath);
   const previousWindow = globalThis.window;
@@ -194,7 +242,9 @@ test("view and plugin wire cache hits into the real article opening path", async
   assert.match(refresh, /const cacheRevision = this\.plugin\.getMindMapCacheRevision\(\)/);
   assert.match(refresh, /this\.plugin\.cacheArticleContext\(file, context, cacheRevision\)/);
 
-  assert.ok(mainSource.indexOf("await this.articleContextCache.initialize()") < mainSource.indexOf("this.registerView(VIEW_TYPE_MINDMAP_STUDIO"));
+  assert.doesNotMatch(mainSource, /await this\.articleContextCache\.initialize\(\)/, "cache preload must not block plugin startup");
+  assert.match(mainSource, /window\.setTimeout\(\(\) => \{[\s\S]*this\.articleContextCache\.initialize\(\)/, "cache preload must be deferred to a later macrotask");
+  assert.ok(mainSource.indexOf("this.articleContextCache.initialize()") < mainSource.indexOf("this.registerView(VIEW_TYPE_MINDMAP_STUDIO"));
   assert.match(mainSource, /private async readMindMapDocument\(file: TFile\)[\s\S]*getCachedMindMapDocument\(file\)[\s\S]*cachedRead\(file\)/);
   assert.match(mainSource, /this\.app\.vault\.on\("modify"[\s\S]*this\.invalidateMindMapCaches\(file\.path\)/);
   assert.match(mainSource, /cacheArticleContext\(file: TFile, context: ArticleContextData, buildRevision: number\)[\s\S]*buildRevision !== this\.mindMapCacheRevision/);

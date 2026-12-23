@@ -312,11 +312,29 @@ export function computeLayout(root: MindMapNode, mode: LayoutMode, defaultFontSi
   }
 
   resolveLayoutCollisions(nodes, verticalGap);
-  const byId = new Map(nodes.map((position) => [position.node.id, position]));
-  const minX = Math.min(...nodes.map((position) => position.x - position.width / 2));
-  const maxX = Math.max(...nodes.map((position) => position.x + position.width / 2));
-  const minY = Math.min(...nodes.map((position) => position.y - position.height / 2));
-  const maxY = Math.max(...nodes.map((position) => position.y + position.height / 2));
+  const byId = new Map<string, NodePosition>();
+  // 单次累加求边界：展开运算符会把每个边界物化成数组，并在超大文档下逼近实参上限。
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const position of nodes) {
+    byId.set(position.node.id, position);
+    const left = position.x - position.width / 2;
+    const right = position.x + position.width / 2;
+    const top = position.y - position.height / 2;
+    const bottom = position.y + position.height / 2;
+    if (left < minX) minX = left;
+    if (right > maxX) maxX = right;
+    if (top < minY) minY = top;
+    if (bottom > maxY) maxY = bottom;
+  }
+  if (nodes.length === 0) {
+    minX = 0;
+    maxX = 0;
+    minY = 0;
+    maxY = 0;
+  }
   return { nodes, byId, minX, maxX, minY, maxY };
 }
 

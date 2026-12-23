@@ -1,5 +1,41 @@
 # Test Results
 
+## 本轮：移动端浮动按钮避让 + 粘贴 Markdown 导入
+
+- 移动端「回到顶部」浮动按钮：`.mms-article-scroll-top` 的位置从写死 `right/bottom: 28px` 改为 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 两个变量；新增 `body.is-mobile` / `body.is-phone` 覆盖（`calc(96px + env(safe-area-inset-bottom, 0px))`）与 `@media (max-width: 720px)` 覆盖（`calc(88px + env(...))`），桌面位置不变。规避与 Obsidian 自带底部导航栏/手势区重叠。
+- 粘贴 Markdown 导入：`ImportExportModal` 新增「导入 Markdown 文本」按钮，直接解析文本框里粘贴的 Markdown（`markdownToDocument()`，与 Markdown 文件导入同一解析器），沿用「导入为子节点 / 替换当前文件」与撤销链路；空内容提示先粘贴，`{` 开头提示改用「导入 JSON」，只读模式随其它导入入口一并隐藏。
+- 文章分页器「上一节 / 下一节」定位规则：`onOpenMindMap(path, nodeId, true)` 携带「忽略已保存阅读位置」意图 → `openMindMapPath` → `openAsMindMap` 登记一次性 `pendingReadingResetPaths` → `setViewData()` 在读取编辑器选项前 `consumePendingReadingReset()` 并置 `suppressReadingRestorePath` → `getEditorOptions()` 本次返回 `readingLocation: null` → 随后仍由 `focusNodeById()` 定位到该节起始节点。目录、父级与链接入口不传该参数，继续恢复进度；标记在 `setViewState()` 返回后无条件清空，未消费也不会泄漏。
+- 专项测试：`tests/reading-editor-contract.test.mjs` 新增 2 条（变量化位置 + 移动端/窄屏覆盖与安全区；分页器传 `true` 而目录传默认、editor/view/main 三段贯通与一次性标记清空）；`tests/import-mode.test.mjs` 新增 1 条（按钮存在、空内容与 JSON 前缀守卫、解析与 `applyImport` 顺序、只读移除）；`tests/incremental-render.test.mjs` 的 `openAsMindMap` 断言同步为四参调用。
+- 本机 `npm run verify` 完整通过：`test:unit` **526 / 526**（新增 3 条）、`test:regression` 全部通过、`test:docs` 1359 处命名声明、`test:repo` 通过、`tsc --noEmit` + production esbuild 通过。
+- 待真实设备手工验证：手机端文章/通读滚动后出现浮动按钮，应与 Obsidian 底部导航栏和手势条保持间距（不再重叠）；粘贴多级 Markdown 标题/列表后点「导入 Markdown 文本」，应生成对应层级节点并可通过撤销还原；在某节点「下一节/上一节」应落在目标小节起点（不是上次读到一半的位置），而同一小节从目录再进入仍恢复进度。
+
+## 本轮：启动去阻塞（文章缓存懒预载 + 搜索索引串行让出）
+
+- 范围：用户反馈「打开软件卡死几秒」。定位到启动关键路径上两段同步解析，而非打开单张大图（导图渲染已有视口优先分帧）。
+- 文章上下文缓存：`main.ts` 原先 `await this.articleContextCache.initialize()` 在 `onload()` 阻塞；缓存文件上限 2400 万字符，`JSON.parse` 是同步 CPU。现改为 `window.setTimeout(..., 0)` 延迟预载。`ArticleContextCacheStore.initialize()` 改为幂等（`loadPromise` 只执行一次），新增私有 `loadPersistedEntries()`：不再无条件 `entries.clear()`，预载期间已写入的内存条目不被磁盘旧快照覆盖；`runPersistLoop()` 首轮写入前先 `await this.loadPromise`，避免只把新 `put` 的条目写盘而覆盖磁盘其余快照。
+- 搜索索引：`MindMapSearchIndex.initialize()` 在 `load()` 与 `rebuildChangedFiles()` 之间 `await yieldToMainThread()`；`performRebuild()` 由 `Promise.all` 并发 `indexFile()` 改为逐文件 `await` 并在每个文件后让出宏任务（新增模块内 `yieldToMainThread()`）。索引内容、`searchIndexReady` 语义与搜索/父级导航结果不变。
+- 专项测试：`tests/article-context-cache.test.mjs` 新增 1 条（预载只读一次、合并且不覆盖预载期间写入的条目、重复 `initialize()` 不重读），并更新 `main.js` 启动顺序断言为「不得 `await` 缓存预载」；`tests/global-search-contract.test.mjs` 新增 1 条（`initialize` 让出、`performRebuild` 无 `Promise.all` 且逐文件让出、`onload` 不 `await` 索引）。
+- 本机 `npm run verify` 完整通过：`test:unit` **523 / 523**（新增 2 条）、`test:regression` 全部通过、`test:docs` 全部通过、`test:repo` 通过、`tsc --noEmit` + production esbuild 通过。
+- 待真实 Obsidian 手工验证：缓存/索引较大时打开 Obsidian 应立即可交互（不再有数秒无响应）；首次进入文章/通读模式在预载尚未完成时可能多一次「重建上下文」，属预期；搜索仍能返回全部结果（索引重建完成前后状态提示正确）。
+
+## 本轮：搜索输入在会话内延续
+
+- 范围：全局搜索与「当前导图族搜索」关闭后再打开时恢复上次输入（关键词 + 正则开关 + 替换词）并自动重跑搜索；只保存在插件内存，不写插件设置，Obsidian 重启后清空。
+- 实现：`src/search/global-search.ts` 新增导出接口 `MindMapSearchRecallState`，`GlobalMindMapSearchModal` 构造末尾新增可选 `recall` 与 `onRecallChange`；`onOpen()` 恢复 `useRegex` / 输入框 / 替换框并 `renderResults(this.inputEl.value)`，有内容时全选关键词；`publishRecallState()` 在输入、正则切换、替换词输入与 `onClose()` 时回写（`onClose` 在 `contentEl.empty()` 之前取值）。`src/main.ts` 新增会话级字段 `globalSearchRecall` / `familySearchRecall`，两处 `new GlobalMindMapSearchModal(...)` 分别注入，族内搜索不触碰全局记忆。
+- 专项测试：`tests/global-search-contract.test.mjs` 新增 2 条（构造参数与恢复顺序、关闭前持久化、禁止写入 settings；全局与族内记忆互相隔离）。
+- 待真实 Obsidian 手工验证：打开全局搜索输入关键词并关闭 → 立即重开应自动带上关键词并已出结果、输入框全选，直接打字即替换；族内搜索独立记忆、互不覆盖；重启 Obsidian 后再打开应为空搜索框。
+
+## 本轮：大文档性能优化四项（布局边界 / 查询短路 / 克隆 API / 行内通知防抖）
+
+- 范围：按上一轮代码评审给出的优先级实施四项低风险高收益优化，全部为内部实现优化，数据格式、撤销栈内容与宿主回调语义不变。
+- 布局边界：`src/render/layout.ts` 的 `computeLayout()` 原先用 4 次 `Math.min/max(...nodes.map(...))` 求画布边界（每条边界物化一个全量数组，节点数逼近展开实参上限时会抛 `RangeError`），改为构建 `byId` 的同一循环内累加四条边界，空布局回退 0。
+- 查询短路：`src/core/node-tree.ts` 的 `walkNodes()` 访问器可返回 `true` 立即终止；新增 `someNode()` / `everyNode()` / `findNodeWhere()`；`findNode()` / `findParent()` 命中即停。`src/main.ts` 4 处 `flattenNodes(...).some(...)` → `someNode()`、4 处 `flattenNodes(...).find(...)` → `findNodeWhere()`；`src/editor/editor.ts` 的 `cleanEmptyNodes()` 预判改为 `someNode()`。返回 void 的既有访问器仍合法。
+- 克隆 API：`src/core/model.ts` 新增导出 `cloneJson<T>()`（`structuredClone` 优先，缺失时回退 JSON 往返，与 `article-context-cache.ts` 原私有实现一致）；`cloneDocument()`、`cloneNodeWithFreshIds()`、`main.ts` 设置快照与默认设置重置、子导图建图/合并、`content-modals.ts` 表格副本、`editor.ts` 图片删除快照、`node-edit-modal.ts` 工作块、`question-modal.ts` 题目草稿共 12 处改为复用它；`article-context-cache.ts` 私有 `cloneJsonValue` 已删除。
+- 行内通知防抖：`src/editor/editor.ts` 富文本行内编辑的按键仍同步写回模型/撤销快照/DOM，但宿主通知改由 `scheduleInlineContentNotify()` 合并（180ms 窗口，连续输入超过 `INLINE_CONTENT_NOTIFY_MAX_WAIT_MS`=1s 强制发送）；`flushInlineContentNotify()` 在失焦提交时立即结算；`notifyDocumentChange()` 先 `cancelInlineContentNotify()` 用最新模型取代挂起通知；`destroy()` 与 `setDocument()` 丢弃挂起通知，避免旧文档回写。
+- 专项测试：`tests/node-tree.test.mjs` 新增 3 条（访问器返回 true 立即停止、`someNode`/`findNodeWhere`/`everyNode` 短路计数、未命中返回 null）；`tests/model-parse-safety.test.mjs` 新增 2 条（`cloneJson` 深拷贝隔离、文档/节点克隆不共享子数组）；新建 `tests/layout-bounds.test.mjs` 3 条（边界与逐节点累加一致、2500 个同级节点边界正确、balanced 模式一致）并登记 `package.json`；`tests/reading-editor-contract.test.mjs` 新增 1 条（按键排程、blur 结算、结构变更取代、destroy 丢弃）。
+- 本机 `npm run verify` 完整通过：`test:unit` **519 / 519**（新增 9 条）、`test:regression` 全部通过、`test:docs` 1354 处命名声明（64 个源模块）、`test:repo` 通过、`tsc --noEmit` + production esbuild 通过；`docs/FUNCTION_REFERENCE.md` 已重新生成。
+- 待真实 Obsidian 手工验证：数千节点导图内连续打字不应随文档体积变慢；停止输入 ≤180ms 后出现「保存中…」并在写盘后变「已保存」；连续打字超过 1s 期间至少一次保存点；打字后立即失焦/切换文件/关闭标签页文字不丢且不写入其他文件。
+
 ## 本轮：XMind 归档解压迁出主线程（运行时加固续）
 
 - 范围：落地上一轮明确延后的报告项——把 XMind 归档解压从一次性 `unzipSync` 改为分块流式解压并在批次之间让出主线程，避免大型 `content.json` + 图片资源归档解压时长时间阻塞界面；容量上限语义保持不变。

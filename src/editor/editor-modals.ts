@@ -635,7 +635,7 @@ export class ImportExportModal extends Modal {
     const importSection = this.contentEl.createDiv({ cls: "mms-import-export-section is-import" });
     importSection.createEl("h3", { text: "导入" });
     const description = importSection.createEl("p", {
-      text: "可导入 MindMap Studio JSON、XMind 或 Markdown 文件。默认作为当前选中节点的子分支导入。"
+      text: "可导入 MindMap Studio JSON、XMind 或 Markdown 文件；也可直接把 Markdown 文本粘贴到文本框后点「导入 Markdown 文本」。默认作为当前选中节点的子分支导入。"
     });
     description.addClass("setting-item-description");
     const importProgress = importSection.createDiv({ cls: "mmc-import-progress" });
@@ -688,6 +688,7 @@ export class ImportExportModal extends Modal {
     const importFileButton = actions.createEl("button", { text: "导入文件", attr: { type: "button" } });
     const exportButton = actions.createEl("button", { text: "导出 .json" });
     const importButton = actions.createEl("button", { text: "导入 JSON" });
+    const importMarkdownButton = actions.createEl("button", { text: "导入 Markdown 文本", attr: { type: "button", title: "把上方文本框里的 Markdown 标题与列表转换为节点" } });
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(textarea.value);
       new Notice("已复制 JSON");
@@ -794,12 +795,35 @@ export class ImportExportModal extends Modal {
         new Notice("JSON 格式无效，请检查后重试");
       }
     });
+    // 直接粘贴 Markdown：不要求先存成文件，复用与「导入 Markdown 文件」相同的解析器。
+    importMarkdownButton.addEventListener("click", () => {
+      const source = textarea.value.trim();
+      if (!source) {
+        new Notice("请先在文本框中粘贴 Markdown 内容");
+        return;
+      }
+      if (source.startsWith("{")) {
+        new Notice("当前内容看起来是 JSON，请使用「导入 JSON」");
+        return;
+      }
+      try {
+        const imported = markdownToDocument(source, this.document.title);
+        setAllBranchesCollapsed(imported.root, true);
+        if (!applyImport(imported)) return;
+        new Notice("Markdown 文本已导入");
+        this.close();
+      } catch (error) {
+        console.error("MindMap Studio Markdown text import failed", error);
+        new Notice(error instanceof Error ? error.message : "Markdown 解析失败，请检查内容");
+      }
+    });
     if (!this.canImport) {
       description.setText("当前为只读状态；可复制或导出当前导图 JSON，切换到编辑模式后才会显示导入操作。");
       importProgress.remove();
       importMode.remove();
       importFileButton.remove();
       importButton.remove();
+      importMarkdownButton.remove();
       textarea.readOnly = true;
     }
 

@@ -9,8 +9,10 @@ import { findNode, flattenNodes, walkNodes } from "./node-tree";
 export {
   buildNodeTreeIndex,
   containsNode,
+  everyNode,
   findAncestors,
   findNode,
+  findNodeWhere,
   findParent,
   flattenNodes,
   indexedAncestors,
@@ -18,6 +20,7 @@ export {
   indexedHasAnyAncestor,
   moveNodeRelative,
   removeNode,
+  someNode,
   walkNodes
 } from "./node-tree";
 export type { NodeDropPosition, NodeTreeIndex } from "./node-tree";
@@ -1826,13 +1829,28 @@ export function parseDocument(source: string, fallbackTitle = "思维导图"): M
 }
 
 /**
+ * 克隆纯 JSON 领域对象（普通对象、数组、字符串、数字、布尔、null、undefined）。
+ *
+ * 原先各处使用 `JSON.parse(JSON.stringify(value))`：大文档下要经历一次完整序列化再加一次完整
+ * 反序列化。现代 Obsidian（Electron）与 Node 测试环境都提供原生 `structuredClone`，其成本明显
+ * 低于 JSON 往返；仅在宿主缺少该 API 时回退，保持旧运行时可用。
+ *
+ * @param value 需要深拷贝的领域对象；不要包含函数、DOM 节点或类实例。
+ * @returns 与输入完全隔离的新对象。
+ */
+export function cloneJson<T>(value: T): T {
+  if (typeof structuredClone === "function") return structuredClone(value);
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
  * 执行“clone document”相关的内部逻辑。该函数封装单一职责，供所属模块或类的上层流程复用。
  *
  * @param doc 要处理或写回的思维导图文档。
  * @returns 当前操作生成、查找或规范化后的结果。
  */
 export function cloneDocument(doc: MindMapDocument): MindMapDocument {
-  return JSON.parse(JSON.stringify(doc)) as MindMapDocument;
+  return cloneJson(doc);
 }
 
 /**
@@ -1842,7 +1860,7 @@ export function cloneDocument(doc: MindMapDocument): MindMapDocument {
  * @returns 当前操作生成、查找或规范化后的结果。
  */
 export function cloneNodeWithFreshIds(node: MindMapNode): MindMapNode {
-  const clone = JSON.parse(JSON.stringify(node)) as MindMapNode;
+  const clone = cloneJson(node);
   walkNodes(clone, (current) => {
     current.id = newId();
   });

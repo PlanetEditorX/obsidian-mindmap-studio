@@ -57,6 +57,13 @@ export class MindMapStudioView extends TextFileView {
   private savedTimer: number | null = null;
   private pendingFocusNodeId: string | null = null;
   private pendingFocusShouldPersist = true;
+  /**
+   * 本次打开的物理文件应忽略已保存的阅读位置（文章分页器翻页时设置）。
+   *
+   * 只在这次打开的生命周期内有效：下一次 `setViewData` 调用（任何导航或重载）即被重置，
+   * 因此不会永久禁用该文件的进度恢复。
+   */
+  private suppressReadingRestorePath: string | null = null;
   private articleContextReady = false;
   /** True only when the current article context was restored synchronously from cache. */
   private articleContextCacheHit = false;
@@ -197,6 +204,10 @@ export class MindMapStudioView extends TextFileView {
     this.plugin.logDebug("view", "set-view-data-start", { filePath: this.file?.path, clear, hasEditor: Boolean(this.editor), dataBytes: new TextEncoder().encode(data).byteLength });
     const cachedDocument = this.file ? this.plugin.getCachedMindMapDocument(this.file) : null;
     this.document = cachedDocument ?? parseDocument(data, title);
+    // 翻页进入时一次性忽略已保存的阅读位置；必须在创建编辑器读取选项之前消费该标记。
+    this.suppressReadingRestorePath = this.file && this.plugin.consumePendingReadingReset(this.file.path)
+      ? this.file.path
+      : null;
     this.documentChangeRevision = 0;
     this.savedDocumentChangeRevision = 0;
     if (this.file && !cachedDocument) this.plugin.rememberMindMapDocument(this.file, this.document);
@@ -311,10 +322,10 @@ export class MindMapStudioView extends TextFileView {
           await this.save();
           await this.plugin.mergeFromSubmap(this.file);
         },
-        onOpenMindMap: async (path, focusNodeId) => {
-          this.plugin.logDebug("view", "open-mind-map-callback", { sourcePath: this.file?.path, path, focusNodeId });
+        onOpenMindMap: async (path, focusNodeId, startAtSectionTop) => {
+          this.plugin.logDebug("view", "open-mind-map-callback", { sourcePath: this.file?.path, path, focusNodeId, startAtSectionTop: startAtSectionTop === true });
           await this.save();
-          await this.plugin.openMindMapPath(path, this.file?.path ?? "", this.leaf, focusNodeId);
+          await this.plugin.openMindMapPath(path, this.file?.path ?? "", this.leaf, focusNodeId, startAtSectionTop === true);
         },
         onOpenArticleDirectory: async (path, focusNodeId) => {
           const sourcePath = this.file?.path ?? "";
@@ -699,6 +710,8 @@ export class MindMapStudioView extends TextFileView {
       currentFilePath: this.file?.path ?? "",
       readingHomePath: this.readingSections[0]?.filePath ?? this.file?.path ?? "",
       readingLocation: (() => {
+        // 翻页入场：不恢复进度，交给随后的 focusNodeById 落到该节起始节点。
+        if (this.suppressReadingRestorePath && this.suppressReadingRestorePath === this.file?.path) return null;
         const homePath = this.readingSections[0]?.filePath ?? this.file?.path ?? "";
         return homePath ? (this.plugin.settings.readingLocations[homePath] ?? null) : null;
       })(),

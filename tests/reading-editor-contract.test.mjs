@@ -223,6 +223,34 @@ test("new-node inline editing ignores the initiating Enter keyup", () => {
   assert.match(inlineEdit, /window\.requestAnimationFrame\(focusAtEnd\)[\s\S]*initialFocusProtected = false/);
 });
 
+test("pager navigation lands on the section start while directory entries keep saved progress", () => {
+  assert.match(articleRendererSource, /link\.addEventListener\("click", \(\) => void options\.callbacks\.onOpenMindMap\(entry\.filePath, entry\.nodeId, true\)\)/, "上一节/下一节 must request the section start");
+  assert.match(articleRendererSource, /void options\.callbacks\.onOpenMindMap\(entry\.filePath, entry\.nodeId\);/, "directory entries must keep the saved reading progress");
+  assert.match(editorSource, /onOpenMindMap: \(path: string, focusNodeId\?: string, startAtSectionTop = false\) => this\.navigateWithTransition\(\s*\(\) => this\.callbacks\.onOpenMindMap\(path, focusNodeId, startAtSectionTop\)/);
+  assert.match(viewSource, /this\.suppressReadingRestorePath = this\.file && this\.plugin\.consumePendingReadingReset\(this\.file\.path\)/);
+  assert.match(viewSource, /if \(this\.suppressReadingRestorePath && this\.suppressReadingRestorePath === this\.file\?\.path\) return null;/);
+  assert.match(viewSource, /openMindMapPath\(path, this\.file\?\.path \?\? "", this\.leaf, focusNodeId, startAtSectionTop === true\)/);
+  assert.match(mainSource, /consumePendingReadingReset\(filePath: string\): boolean/);
+  assert.match(mainSource, /if \(resetReadingPosition\) this\.pendingReadingResetPaths\.add\(normalizePath\(file\.path\)\);\s*else this\.pendingReadingResetPaths\.delete\(normalizePath\(file\.path\)\);/);
+  assert.match(mainSource, /this\.pendingReadingResetPaths\.delete\(normalizePath\(file\.path\)\);\s*this\.logDebug\("navigation", "open-view-state-complete"/);
+});
+
+test("floating return-to-top control is lifted above the mobile navigation bar", () => {
+  assert.match(stylesSource, /\.mms-article-scroll-top \{[\s\S]*--mms-scroll-top-bottom: 28px;[\s\S]*bottom: var\(--mms-scroll-top-bottom\)/);
+  assert.match(stylesSource, /body\.is-mobile \.mms-article-scroll-top,\s*body\.is-phone \.mms-article-scroll-top \{[\s\S]*--mms-scroll-top-bottom: calc\(96px \+ env\(safe-area-inset-bottom, 0px\)\)/);
+  assert.match(stylesSource, /@media \(max-width: 720px\) \{[\s\S]*--mms-scroll-top-bottom: calc\(88px \+ env\(safe-area-inset-bottom, 0px\)\)/);
+});
+
+test("inline typing only debounces the host notification while blur and teardown settle it", () => {
+  const inlineEdit = editorSource.match(/private beginInlineEdit\([\s\S]*?\n  \}/)?.[0] ?? "";
+  assert.match(inlineEdit, /this\.scheduleInlineContentNotify\(\)/, "every keystroke must update the model synchronously and only schedule the host notify");
+  assert.match(inlineEdit, /save\(\);\s*this\.flushInlineContentNotify\(\);/, "leaving the editor must flush the pending notification");
+  assert.match(editorSource, /private scheduleInlineContentNotify\(\): void \{[\s\S]*INLINE_CONTENT_NOTIFY_MAX_WAIT_MS[\s\S]*this\.notifyDocumentChange\("content"\)/);
+  assert.match(editorSource, /private flushInlineContentNotify\(\): void \{[\s\S]*window\.clearTimeout\(this\.inlineContentNotifyTimer\)[\s\S]*this\.notifyDocumentChange\("content"\)/);
+  assert.match(editorSource, /private notifyDocumentChange\([\s\S]*this\.cancelInlineContentNotify\(\);/, "structural changes must supersede a pending inline notification");
+  assert.match(editorSource, /destroy\(\): void \{[\s\S]*this\.cancelInlineContentNotify\(\);/, "destroy must drop a pending notification instead of writing the replaced document back");
+});
+
 test("Space starts inline editing for the selected editable mind-map node", () => {
   const keydown = editorSource.match(/private handleKeydown\(event: KeyboardEvent\): void \{[\s\S]*?\n  \}/)?.[0] ?? "";
   assert.match(keydown, /case " ":[\s\S]*if \(this\.selectedNode\(\)\) this\.beginInlineEdit\(this\.selectedId\)/);

@@ -2,6 +2,26 @@
 
 ## 未发布
 
+- 文章分页器的「上一节 / 下一节」改为始终落在目标小节起点：翻页会带上一次性「忽略已保存阅读位置」标记（`onOpenMindMap(path, nodeId, true)` → `openMindMapPath` → `openAsMindMap` → `setViewData` 消费），随后仍由 `focusNodeById` 定位到该节起始节点；从目录、父级或链接进入时行为不变，继续恢复上次阅读进度。标记只对本次打开生效，未被消费时立即清空，不会污染后续普通打开。
+
+- 移动端浮动「回到顶部」按钮不再压住 Obsidian 自带底部导航栏：位置改由 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 变量控制，`body.is-mobile` / `body.is-phone` 与窄屏媒体查询把按钮抬到导航栏之上并叠加 `env(safe-area-inset-*)`；桌面位置不变。
+
+- 导入与导出弹窗新增「导入 Markdown 文本」：可直接把复制的 Markdown（标题、列表、段落）粘到文本框后转换为节点，复用与 Markdown 文件导入相同的 `markdownToDocument()` 解析器，仍支持「导入为子节点 / 替换当前文件」两种方式与撤销；内容以 `{` 开头时提示改用「导入 JSON」，只读模式隐藏该按钮。
+
+- 修复打开 Obsidian 时卡死数秒：启动关键路径不再同步解析大型持久缓存与搜索索引。
+  - 文章上下文缓存（`article-context-cache.json`，上限数千万字符）此前在 `onload()` 里被 `await`，`JSON.parse` 长时间占用主线程。现改为下一个宏任务再预载；`initialize()` 只执行一次，预载期间新写入的内存条目不会被磁盘旧快照覆盖，首轮持久化也会先等预载结束，避免覆盖磁盘其余快照。视图在预载完成前未命中缓存只会退回「重建文章上下文」，不丢数据。
+  - 搜索索引的 `initialize()` 在「读索引文件」与「重建变动文件」之间让出一次宏任务；`performRebuild()` 由 `Promise.all` 并发解析所有变动导图改为逐文件串行并在每个文件后让出主线程——`parseDocument()` 是同步 CPU，并发会让多张大图的解析在相邻微任务里连成一段阻塞启动。索引最终内容与状态不变。
+  - 测试：`tests/article-context-cache.test.mjs` 新增「延迟预载合并且只加载一次」；`tests/global-search-contract.test.mjs` 新增「启动索引重建不占启动路径、按文件让出」；原有 `main.js` 启动顺序断言更新为「不得 `await` 缓存预载」。
+
+- 搜索框在本次 Obsidian 会话内延续上次输入：全局搜索与「当前导图族搜索」关闭后再打开，会自动填回上次的关键词、正则开关与替换词，并按当前索引实时重跑搜索；关键词自动全选，直接输入即可替换旧词（不必先手动清空）。该状态只保存在插件内存（全局与族内搜索各一份、互不覆盖），不写入插件设置，Obsidian 重启后清空。此前每次打开都是空白搜索框，重复搜索必须重敲关键词。
+
+- 大文档性能优化四项（按上一轮评审建议实施，均为行为兼容的内部优化）：
+  - 行内打字不再逐键通知宿主：富文本行内编辑的每个按键仍同步写回模型、撤销快照与节点 DOM，但宿主通知（`onChange` → 整份文档深拷贝 + 序列化 + 保存调度）改为 180ms 合并窗口、连续输入超过 1s 强制发送；失焦提交立即结算；任何结构变更会取消挂起通知并用最新模型发送；编辑器销毁或文档被整体替换时丢弃挂起通知，避免旧文档回写。此前每敲一个字都会整份 `JSON.stringify` + `JSON.parse` 一次，大文档下打字延迟随文档体积线性增长。
+  - 导图画布边界改用单次累加：`computeLayout()` 原先 4 次 `Math.min/max(...nodes.map(...))` 会为每条边界物化全量数组，节点数接近展开实参上限时还会抛 `RangeError`；现在构建 `byId` 的同一循环里累加四条边界。
+  - 树查询全面短路：`walkNodes()` 访问器可返回 `true` 立即停止；新增 `someNode()` / `everyNode()` / `findNodeWhere()`；`findNode()` / `findParent()` 命中即停。`main.ts` 的 4 处 `flattenNodes(...).some(...)` 与 4 处 `flattenNodes(...).find(...)`、编辑器清理空白节点的预判全部改为短路调用。
+  - 领域对象克隆统一走 `cloneJson()`（`structuredClone` 优先，缺失时回退 JSON 往返）：`cloneDocument()`、`cloneNodeWithFreshIds()`、设置快照与默认设置重置、子导图建图与合并、表格副本、图片删除快照、节点编辑弹窗工作块与题目草稿共 12 处不再手写 JSON 往返。
+  - 测试：新增 `tests/layout-bounds.test.mjs`（3 条），`node-tree` 新增 3 条短路断言，`model-parse-safety` 新增 2 条克隆隔离断言，`reading-editor-contract` 新增 1 条行内通知契约；`npm run verify` 全绿（`test:unit` 519/519）。
+
 - 新增仓库级「清理所有空白节点」维护操作：`src/editor/node-actions.ts` 新增纯函数 `isNodeEmpty()`（所有文字块都是空白，且没有图片、表格、代码、文件、题目、备注、标签、链接和子导图引用才算空；`task` 是已废弃兼容字段不计入内容；带 `submap` 的节点始终保留）与 `removeEmptyNodes()`（显式栈遍历，根节点永不清理，被清理节点的子节点在它原来的位置提升到父节点下，连续空白链一次调用即可解析完毕）。设置页「管理配置」分组新增「清理所有空白节点」按钮，二次确认后由 `main.ts` 的 `cleanVaultEmptyNodes()` 遍历仓库全部 `.mindmap`：已打开的导图走 `MindMapStudioView.cleanEmptyNodes()` → 编辑器 `mutate()`，进入统一撤销与保存链路（只读视图记为跳过并在结果里提示）；未打开的导图从磁盘读取、清理后 `vault.modify()` 回写，沿用既有 vault modify 事件失效文档缓存并排队更新搜索索引。跨文件批量清理无法作为单个文档的撤销，因此按钮带二次确认，结果以 Notice 汇总清理的文件数与节点数。
 
 - 大型文档导出加固：Word（`.docx`）导出从同步全量打包改为「分块流式压缩 + 让出主线程」的异步契约：

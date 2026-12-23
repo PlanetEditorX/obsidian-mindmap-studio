@@ -82,28 +82,52 @@ function walkNodes(root, visitor) {
   const stack = [{ node: root, parent: null }];
   while (stack.length) {
     const { node, parent } = stack.pop();
-    visitor(node, parent);
+    if (visitor(node, parent) === true) return;
     for (let index = node.children.length - 1; index >= 0; index -= 1) {
       stack.push({ node: node.children[index], parent: node });
     }
   }
 }
+function someNode(root, predicate) {
+  let matched = false;
+  walkNodes(root, (node) => {
+    if (!predicate(node)) return false;
+    matched = true;
+    return true;
+  });
+  return matched;
+}
+function findNodeWhere(root, predicate) {
+  let result = null;
+  walkNodes(root, (node) => {
+    if (!predicate(node)) return false;
+    result = node;
+    return true;
+  });
+  return result;
+}
 function flattenNodes(root) {
   const nodes = [];
-  walkNodes(root, (node) => nodes.push(node));
+  walkNodes(root, (node) => {
+    nodes.push(node);
+  });
   return nodes;
 }
 function findNode(root, id) {
   let result = null;
   walkNodes(root, (node) => {
-    if (node.id === id) result = node;
+    if (node.id !== id) return false;
+    result = node;
+    return true;
   });
   return result;
 }
 function findParent(root, id) {
   let result = null;
   walkNodes(root, (node, parent) => {
-    if (node.id === id) result = parent;
+    if (node.id !== id) return false;
+    result = parent;
+    return true;
   });
   return result;
 }
@@ -1023,11 +1047,15 @@ function parseDocument(source, fallbackTitle = "\u601D\u7EF4\u5BFC\u56FE") {
   }
   return markdownToDocument(source, fallbackTitle);
 }
+function cloneJson(value) {
+  if (typeof structuredClone === "function") return structuredClone(value);
+  return JSON.parse(JSON.stringify(value));
+}
 function cloneDocument(doc) {
-  return JSON.parse(JSON.stringify(doc));
+  return cloneJson(doc);
 }
 function cloneNodeWithFreshIds(node) {
-  const clone = JSON.parse(JSON.stringify(node));
+  const clone = cloneJson(node);
   walkNodes(clone, (current) => {
     current.id = newId();
   });
@@ -4252,11 +4280,28 @@ function computeLayout(root, mode, defaultFontSize = 14, visualStyle = "card", a
     });
   }
   resolveLayoutCollisions(nodes, verticalGap);
-  const byId = new Map(nodes.map((position) => [position.node.id, position]));
-  const minX = Math.min(...nodes.map((position) => position.x - position.width / 2));
-  const maxX = Math.max(...nodes.map((position) => position.x + position.width / 2));
-  const minY = Math.min(...nodes.map((position) => position.y - position.height / 2));
-  const maxY = Math.max(...nodes.map((position) => position.y + position.height / 2));
+  const byId = /* @__PURE__ */ new Map();
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const position of nodes) {
+    byId.set(position.node.id, position);
+    const left = position.x - position.width / 2;
+    const right = position.x + position.width / 2;
+    const top = position.y - position.height / 2;
+    const bottom = position.y + position.height / 2;
+    if (left < minX) minX = left;
+    if (right > maxX) maxX = right;
+    if (top < minY) minY = top;
+    if (bottom > maxY) maxY = bottom;
+  }
+  if (nodes.length === 0) {
+    minX = 0;
+    maxX = 0;
+    minY = 0;
+    maxY = 0;
+  }
   return { nodes, byId, minX, maxX, minY, maxY };
 }
 function buildBranchColorMap(root, colors) {
@@ -4722,7 +4767,7 @@ function cloneTable(table) {
       source: "manual"
     };
   }
-  return JSON.parse(JSON.stringify(table));
+  return cloneJson(table);
 }
 var TableEditModal = class extends import_obsidian2.Modal {
   /**
@@ -8470,7 +8515,7 @@ var ImportExportModal = class extends import_obsidian4.Modal {
     const importSection = this.contentEl.createDiv({ cls: "mms-import-export-section is-import" });
     importSection.createEl("h3", { text: "\u5BFC\u5165" });
     const description = importSection.createEl("p", {
-      text: "\u53EF\u5BFC\u5165 MindMap Studio JSON\u3001XMind \u6216 Markdown \u6587\u4EF6\u3002\u9ED8\u8BA4\u4F5C\u4E3A\u5F53\u524D\u9009\u4E2D\u8282\u70B9\u7684\u5B50\u5206\u652F\u5BFC\u5165\u3002"
+      text: "\u53EF\u5BFC\u5165 MindMap Studio JSON\u3001XMind \u6216 Markdown \u6587\u4EF6\uFF1B\u4E5F\u53EF\u76F4\u63A5\u628A Markdown \u6587\u672C\u7C98\u8D34\u5230\u6587\u672C\u6846\u540E\u70B9\u300C\u5BFC\u5165 Markdown \u6587\u672C\u300D\u3002\u9ED8\u8BA4\u4F5C\u4E3A\u5F53\u524D\u9009\u4E2D\u8282\u70B9\u7684\u5B50\u5206\u652F\u5BFC\u5165\u3002"
     });
     description.addClass("setting-item-description");
     const importProgress = importSection.createDiv({ cls: "mmc-import-progress" });
@@ -8518,6 +8563,7 @@ var ImportExportModal = class extends import_obsidian4.Modal {
     const importFileButton = actions.createEl("button", { text: "\u5BFC\u5165\u6587\u4EF6", attr: { type: "button" } });
     const exportButton = actions.createEl("button", { text: "\u5BFC\u51FA .json" });
     const importButton = actions.createEl("button", { text: "\u5BFC\u5165 JSON" });
+    const importMarkdownButton = actions.createEl("button", { text: "\u5BFC\u5165 Markdown \u6587\u672C", attr: { type: "button", title: "\u628A\u4E0A\u65B9\u6587\u672C\u6846\u91CC\u7684 Markdown \u6807\u9898\u4E0E\u5217\u8868\u8F6C\u6362\u4E3A\u8282\u70B9" } });
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(textarea.value);
       new import_obsidian4.Notice("\u5DF2\u590D\u5236 JSON");
@@ -8625,12 +8671,34 @@ var ImportExportModal = class extends import_obsidian4.Modal {
         new import_obsidian4.Notice("JSON \u683C\u5F0F\u65E0\u6548\uFF0C\u8BF7\u68C0\u67E5\u540E\u91CD\u8BD5");
       }
     });
+    importMarkdownButton.addEventListener("click", () => {
+      const source = textarea.value.trim();
+      if (!source) {
+        new import_obsidian4.Notice("\u8BF7\u5148\u5728\u6587\u672C\u6846\u4E2D\u7C98\u8D34 Markdown \u5185\u5BB9");
+        return;
+      }
+      if (source.startsWith("{")) {
+        new import_obsidian4.Notice("\u5F53\u524D\u5185\u5BB9\u770B\u8D77\u6765\u662F JSON\uFF0C\u8BF7\u4F7F\u7528\u300C\u5BFC\u5165 JSON\u300D");
+        return;
+      }
+      try {
+        const imported = markdownToDocument(source, this.document.title);
+        setAllBranchesCollapsed(imported.root, true);
+        if (!applyImport(imported)) return;
+        new import_obsidian4.Notice("Markdown \u6587\u672C\u5DF2\u5BFC\u5165");
+        this.close();
+      } catch (error) {
+        console.error("MindMap Studio Markdown text import failed", error);
+        new import_obsidian4.Notice(error instanceof Error ? error.message : "Markdown \u89E3\u6790\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5185\u5BB9");
+      }
+    });
     if (!this.canImport) {
       description.setText("\u5F53\u524D\u4E3A\u53EA\u8BFB\u72B6\u6001\uFF1B\u53EF\u590D\u5236\u6216\u5BFC\u51FA\u5F53\u524D\u5BFC\u56FE JSON\uFF0C\u5207\u6362\u5230\u7F16\u8F91\u6A21\u5F0F\u540E\u624D\u4F1A\u663E\u793A\u5BFC\u5165\u64CD\u4F5C\u3002");
       importProgress.remove();
       importMode.remove();
       importFileButton.remove();
       importButton.remove();
+      importMarkdownButton.remove();
       textarea.readOnly = true;
     }
     const exportSection = this.contentEl.createDiv({ cls: "mms-import-export-section is-export" });
@@ -8806,7 +8874,7 @@ var QuestionEditModal = class extends import_obsidian5.Modal {
       content: ""
     };
     this.aiProcessView = null;
-    this.draft = JSON.parse(JSON.stringify(question != null ? question : createMindMapQuestion()));
+    this.draft = cloneJson(question != null ? question : createMindMapQuestion());
   }
   /** Initializes the modal surface and renders the current draft. */
   onOpen() {
@@ -10598,7 +10666,7 @@ var NodeEditModal = class extends import_obsidian10.Modal {
       cls: "setting-item-description",
       text: "\u8282\u70B9\u5185\u5BB9\u7531\u53EF\u6392\u5E8F\u7684\u6587\u5B57\u3001\u56FE\u7247\u3001\u8868\u683C\u548C\u4EE3\u7801\u5757\u7EC4\u6210\uFF0C\u53EF\u6309\u9700\u8981\u7EC4\u5408\u548C\u8C03\u6574\u987A\u5E8F\u3002"
     });
-    let workingBlocks = JSON.parse(JSON.stringify(nodeContentBlocks(this.node)));
+    let workingBlocks = cloneJson(nodeContentBlocks(this.node));
     if (!workingBlocks.length) workingBlocks = [{ id: newId(), type: "text", text: "\u65B0\u8282\u70B9" }];
     let scheduleAutoSave = () => void 0;
     const pendingAutoUploads = /* @__PURE__ */ new Map();
@@ -10606,7 +10674,7 @@ var NodeEditModal = class extends import_obsidian10.Modal {
     const blocksEl = form.createDiv({ cls: "mmc-content-block-list" });
     let draggedBlockId = null;
     let activeTextBlockId = (_a2 = workingBlocks.find((block) => block.type === "text")) == null ? void 0 : _a2.id;
-    const cloneBlocks = () => JSON.parse(JSON.stringify(workingBlocks));
+    const cloneBlocks = () => cloneJson(workingBlocks);
     const removeWorkingBlock = (blockId) => {
       const currentIndex = workingBlocks.findIndex((item) => item.id === blockId);
       if (currentIndex < 0) return;
@@ -11012,7 +11080,7 @@ var NodeEditModal = class extends import_obsidian10.Modal {
       this.externalNodeHandler = (event) => {
         const detail = event.detail;
         if ((detail == null ? void 0 : detail.nodeId) !== this.node.id) return;
-        workingBlocks = JSON.parse(JSON.stringify(nodeContentBlocks(this.node)));
+        workingBlocks = cloneJson(nodeContentBlocks(this.node));
         renderBlocks2();
       };
       this.panelHost.addEventListener("mms-inline-node-change", this.externalNodeHandler);
@@ -12881,7 +12949,7 @@ function renderArticlePager(page, options) {
     const link = pager.createEl("button", { cls: className, attr: { type: "button" } });
     link.createSpan({ cls: "mms-article-pager-direction", text: prefix.trim() });
     link.createSpan({ cls: "mms-article-pager-title", text: entry.displayTitle || entry.title });
-    link.addEventListener("click", () => void options.callbacks.onOpenMindMap(entry.filePath, entry.nodeId));
+    link.addEventListener("click", () => void options.callbacks.onOpenMindMap(entry.filePath, entry.nodeId, true));
   };
   if (previous) addTarget("mms-article-pager-previous", previous.depth <= 1 ? "\u4E0A\u4E00\u7AE0 " : "\u4E0A\u4E00\u8282 ", previous);
   else pager.createSpan({ cls: "mms-article-pager-placeholder" });
@@ -13549,6 +13617,8 @@ var ImageRecognitionPreviewModal = class extends import_obsidian14.Modal {
 
 // src/editor/editor.ts
 var SNAPSHOT_CACHE_ASSERTION_INTERVAL_MS = 1e4;
+var INLINE_CONTENT_NOTIFY_DELAY_MS = 180;
+var INLINE_CONTENT_NOTIFY_MAX_WAIT_MS = 1e3;
 var TOOLBAR_GROUPS = {
   lock: "access",
   undo: "history",
@@ -13632,6 +13702,9 @@ var MindMapEditor = class {
     this.lastRichTextColor = "#ef4444";
     this.imageLoadTimers = /* @__PURE__ */ new Set();
     this.inlineEditingId = null;
+    /** 待发送的行内内容变更通知；模型已是最新，只延迟宿主通知与深拷贝。 */
+    this.inlineContentNotifyTimer = null;
+    this.inlineContentNotifyFirstScheduledAt = 0;
     this.activeArticleBlock = null;
     this.pendingArticleClickMove = null;
     this.readingLocationTimer = null;
@@ -13823,6 +13896,7 @@ var MindMapEditor = class {
   destroy() {
     var _a2, _b2, _c;
     this.clearImageLoadTimers();
+    this.cancelInlineContentNotify();
     this.rememberCurrentLocation(this.currentMode, true);
     if (this.readingLocationTimer !== null) window.clearTimeout(this.readingLocationTimer);
     if (this.readingCaptureTimer !== null) window.clearTimeout(this.readingCaptureTimer);
@@ -13885,6 +13959,7 @@ var MindMapEditor = class {
     if (options) this.options = options;
     if (fileChanged) this.lastReadingLocation = this.options.readingLocation;
     this.callbacks.onDebugLog("view", "editor-set-document", { previousFilePath, nextFilePath, fileChanged, resetHistory, readingLocationNodeId: (_b2 = this.lastReadingLocation) == null ? void 0 : _b2.nodeIds[0] });
+    this.cancelInlineContentNotify();
     this.document = cloneDocument(document2);
     this.documentSnapshotJson = null;
     this.currentMode = this.resolveMode(this.options.defaultViewMode);
@@ -14587,9 +14662,44 @@ var MindMapEditor = class {
     this.persistMindMapViewportState();
     return this.document.view ? { ...this.document.view } : void 0;
   }
+  /**
+   * 只安排一次行内内容变更的宿主通知。
+   *
+   * 模型、撤销快照与节点 DOM 已在按键时同步更新，这里合并的是宿主通知本身
+   *（整份文档深拷贝 + 序列化 + 保存调度）。连续输入时按最短间隔合并，
+   * 超过最长等待强制发送，避免长时间打字一直没有保存点。
+   */
+  scheduleInlineContentNotify() {
+    const now = Date.now();
+    if (this.inlineContentNotifyTimer === null) this.inlineContentNotifyFirstScheduledAt = now;
+    else window.clearTimeout(this.inlineContentNotifyTimer);
+    if (now - this.inlineContentNotifyFirstScheduledAt >= INLINE_CONTENT_NOTIFY_MAX_WAIT_MS) {
+      this.inlineContentNotifyTimer = null;
+      this.notifyDocumentChange("content");
+      return;
+    }
+    this.inlineContentNotifyTimer = window.setTimeout(() => {
+      this.inlineContentNotifyTimer = null;
+      this.notifyDocumentChange("content");
+    }, INLINE_CONTENT_NOTIFY_DELAY_MS);
+  }
+  /** 立即发送尚在等待的行内内容变更通知；编辑结束时保证宿主拿到最终文字。 */
+  flushInlineContentNotify() {
+    if (this.inlineContentNotifyTimer === null) return;
+    window.clearTimeout(this.inlineContentNotifyTimer);
+    this.inlineContentNotifyTimer = null;
+    this.notifyDocumentChange("content");
+  }
+  /** 丢弃尚在等待的行内通知；编辑器销毁或文档被整体替换时避免把旧文档回写给宿主。 */
+  cancelInlineContentNotify() {
+    if (this.inlineContentNotifyTimer === null) return;
+    window.clearTimeout(this.inlineContentNotifyTimer);
+    this.inlineContentNotifyTimer = null;
+  }
   /** Sends one document snapshot to the host together with the minimum article-context work it requires. */
   notifyDocumentChange(articleContextImpact = "structure") {
     var _a2, _b2;
+    this.cancelInlineContentNotify();
     if (((_b2 = (_a2 = this.callbacks).hasPendingFileAssetDeletions) == null ? void 0 : _b2.call(_a2)) !== false) {
       this.callbacks.onCancelFileAssetDeletion(this.collectFileAssetPaths());
     }
@@ -14651,7 +14761,7 @@ var MindMapEditor = class {
   cleanEmptyNodes() {
     if (this.readOnly) return 0;
     const root = this.document.root;
-    if (!flattenNodes(root).some((node) => node !== root && isNodeEmpty(node))) return 0;
+    if (!someNode(root, (node) => node !== root && isNodeEmpty(node))) return 0;
     let removed = 0;
     this.mutate(() => {
       removed = removeEmptyNodes(root);
@@ -16903,8 +17013,8 @@ var MindMapEditor = class {
       initialWindowByteBudget: this.options.articleContextCacheHit ? ARTICLE_RENDER_CACHE_HIT_WINDOW_BYTES : void 0,
       callbacks: {
         ...this.callbacks,
-        onOpenMindMap: (path, focusNodeId) => this.navigateWithTransition(
-          () => this.callbacks.onOpenMindMap(path, focusNodeId)
+        onOpenMindMap: (path, focusNodeId, startAtSectionTop = false) => this.navigateWithTransition(
+          () => this.callbacks.onOpenMindMap(path, focusNodeId, startAtSectionTop)
         ),
         onOpenArticleDirectory: (path, focusNodeId) => this.navigateWithTransition(
           () => this.callbacks.onOpenArticleDirectory(path, focusNodeId),
@@ -17709,7 +17819,7 @@ var MindMapEditor = class {
       node.content = blocks2;
       syncNodeContentFields(node);
       if (node.id === this.document.root.id && values.text) this.document.title = values.text;
-      this.notifyDocumentChange("content");
+      this.scheduleInlineContentNotify();
       this.markSaving();
       this.viewportEl.dispatchEvent(new CustomEvent("mms-inline-node-change", { detail: { nodeId } }));
     };
@@ -17933,6 +18043,7 @@ var MindMapEditor = class {
       window.removeEventListener("keyup", windowShortcutFallback, true);
       document.removeEventListener("selectionchange", selectionChange);
       save();
+      this.flushInlineContentNotify();
       formatBar.remove();
       if (!this.nodeById(node.id)) return;
       editor.contentEditable = "false";
@@ -20176,7 +20287,7 @@ var MindMapEditor = class {
     const blocks = nodeContentBlocks(node);
     const removed = blocks.find((block) => block.type === "image" && block.id === blockId);
     if (!removed) return;
-    const removedSnapshot = JSON.parse(JSON.stringify(removed));
+    const removedSnapshot = cloneJson(removed);
     if (preserveRenderedView) {
       this.commitImagePreviewSourceChange(nodeId, blockId, () => {
         replaceNodeContentBlocks(node, blocks.filter((block) => block.id !== blockId));
@@ -21929,6 +22040,13 @@ var MindMapStudioView = class extends import_obsidian17.TextFileView {
     this.savedTimer = null;
     this.pendingFocusNodeId = null;
     this.pendingFocusShouldPersist = true;
+    /**
+     * 本次打开的物理文件应忽略已保存的阅读位置（文章分页器翻页时设置）。
+     *
+     * 只在这次打开的生命周期内有效：下一次 `setViewData` 调用（任何导航或重载）即被重置，
+     * 因此不会永久禁用该文件的进度恢复。
+     */
+    this.suppressReadingRestorePath = null;
     this.articleContextReady = false;
     /** True only when the current article context was restored synchronously from cache. */
     this.articleContextCacheHit = false;
@@ -22052,6 +22170,7 @@ var MindMapStudioView = class extends import_obsidian17.TextFileView {
     this.plugin.logDebug("view", "set-view-data-start", { filePath: (_c = this.file) == null ? void 0 : _c.path, clear, hasEditor: Boolean(this.editor), dataBytes: new TextEncoder().encode(data).byteLength });
     const cachedDocument = this.file ? this.plugin.getCachedMindMapDocument(this.file) : null;
     this.document = cachedDocument != null ? cachedDocument : parseDocument(data, title);
+    this.suppressReadingRestorePath = this.file && this.plugin.consumePendingReadingReset(this.file.path) ? this.file.path : null;
     this.documentChangeRevision = 0;
     this.savedDocumentChangeRevision = 0;
     if (this.file && !cachedDocument) this.plugin.rememberMindMapDocument(this.file, this.document);
@@ -22178,11 +22297,11 @@ var MindMapStudioView = class extends import_obsidian17.TextFileView {
           await this.save();
           await this.plugin.mergeFromSubmap(this.file);
         },
-        onOpenMindMap: async (path, focusNodeId) => {
+        onOpenMindMap: async (path, focusNodeId, startAtSectionTop) => {
           var _a3, _b3, _c2;
-          this.plugin.logDebug("view", "open-mind-map-callback", { sourcePath: (_a3 = this.file) == null ? void 0 : _a3.path, path, focusNodeId });
+          this.plugin.logDebug("view", "open-mind-map-callback", { sourcePath: (_a3 = this.file) == null ? void 0 : _a3.path, path, focusNodeId, startAtSectionTop: startAtSectionTop === true });
           await this.save();
-          await this.plugin.openMindMapPath(path, (_c2 = (_b3 = this.file) == null ? void 0 : _b3.path) != null ? _c2 : "", this.leaf, focusNodeId);
+          await this.plugin.openMindMapPath(path, (_c2 = (_b3 = this.file) == null ? void 0 : _b3.path) != null ? _c2 : "", this.leaf, focusNodeId, startAtSectionTop === true);
         },
         onOpenArticleDirectory: async (path, focusNodeId) => {
           var _a3, _b3;
@@ -22579,9 +22698,10 @@ var MindMapStudioView = class extends import_obsidian17.TextFileView {
       currentFilePath: (_b2 = (_a2 = this.file) == null ? void 0 : _a2.path) != null ? _b2 : "",
       readingHomePath: (_f = (_e = (_c = this.readingSections[0]) == null ? void 0 : _c.filePath) != null ? _e : (_d = this.file) == null ? void 0 : _d.path) != null ? _f : "",
       readingLocation: (() => {
-        var _a3, _b3, _c2, _d2, _e2;
-        const homePath = (_d2 = (_c2 = (_a3 = this.readingSections[0]) == null ? void 0 : _a3.filePath) != null ? _c2 : (_b3 = this.file) == null ? void 0 : _b3.path) != null ? _d2 : "";
-        return homePath ? (_e2 = this.plugin.settings.readingLocations[homePath]) != null ? _e2 : null : null;
+        var _a3, _b3, _c2, _d2, _e2, _f2;
+        if (this.suppressReadingRestorePath && this.suppressReadingRestorePath === ((_a3 = this.file) == null ? void 0 : _a3.path)) return null;
+        const homePath = (_e2 = (_d2 = (_b3 = this.readingSections[0]) == null ? void 0 : _b3.filePath) != null ? _d2 : (_c2 = this.file) == null ? void 0 : _c2.path) != null ? _e2 : "";
+        return homePath ? (_f2 = this.plugin.settings.readingLocations[homePath]) != null ? _f2 : null : null;
       })(),
       preferCurrentFileLocation,
       preferredCurrentNodeId,
@@ -22923,6 +23043,9 @@ var import_obsidian18 = require("obsidian");
 function normalized(value) {
   return value.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, " ").trim();
 }
+function yieldToMainThread2() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 function compact(value, max2 = 180) {
   const text = value == null ? void 0 : value.replace(/\s+/g, " ").trim();
   if (!text) return void 0;
@@ -23146,6 +23269,7 @@ var MindMapSearchIndex = class {
    */
   async initialize() {
     await this.load();
+    await yieldToMainThread2();
     await this.rebuildChangedFiles();
   }
   /**
@@ -23427,13 +23551,14 @@ var MindMapSearchIndex = class {
       for (const path of Object.keys(this.data.files)) {
         if (!currentPaths.has(path)) delete this.data.files[path];
       }
-      const promises = [];
+      let indexedCount = 0;
       for (const file of files) {
         const indexed = this.data.files[file.path];
         if (!force && indexed && indexed.mtime === file.stat.mtime && indexed.size === file.stat.size) continue;
-        promises.push(this.indexFile(file));
+        await this.indexFile(file);
+        indexedCount += 1;
+        await yieldToMainThread2();
       }
-      await Promise.all(promises);
       this.data.generatedAt = (/* @__PURE__ */ new Date()).toISOString();
       this.ready = true;
       await this.saveNow();
@@ -23587,8 +23712,10 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
    * @param scopePaths 该参数用于 constructor 流程中的输入或控制。
    * @param scopeTitle 该参数用于 constructor 流程中的输入或控制。
    * @param scopeDescription 该参数用于 constructor 流程中的输入或控制。
+   * @param recall 上一次关闭时保存的搜索输入；为空时打开即空白搜索。
+   * @param onRecallChange 输入变化回调，宿主用它把状态留在内存里供下次打开恢复。
    */
-  constructor(app, index, maxResults, onOpenResult, onRebuild, onReplaceAll, onDebug, scopePaths, scopeTitle = "\u5168\u5C40\u641C\u7D22\u601D\u7EF4\u5BFC\u56FE", scopeDescription = "\u6240\u6709\u5BFC\u56FE\u4E2D\u7684\u8282\u70B9\u6587\u5B57") {
+  constructor(app, index, maxResults, onOpenResult, onRebuild, onReplaceAll, onDebug, scopePaths, scopeTitle = "\u5168\u5C40\u641C\u7D22\u601D\u7EF4\u5BFC\u56FE", scopeDescription = "\u6240\u6709\u5BFC\u56FE\u4E2D\u7684\u8282\u70B9\u6587\u5B57", recall, onRecallChange) {
     super(app);
     this.index = index;
     this.maxResults = maxResults;
@@ -23599,6 +23726,8 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
     this.scopePaths = scopePaths;
     this.scopeTitle = scopeTitle;
     this.scopeDescription = scopeDescription;
+    this.recall = recall;
+    this.onRecallChange = onRecallChange;
     this.activeIndex = -1;
     this.renderedResults = [];
     this.useRegex = false;
@@ -23612,6 +23741,7 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
    * 在弹窗或视图打开时创建界面、绑定事件并把当前数据填入控件。
    */
   onOpen() {
+    var _a2, _b2, _c, _d, _e;
     this.modalEl.addClass("mms-global-search-modal");
     this.titleEl.setText(this.scopeTitle);
     const searchRow = this.contentEl.createDiv({ cls: "mms-global-search-row" });
@@ -23622,11 +23752,14 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
       cls: "mms-global-search-input",
       attr: { placeholder: `\u641C\u7D22${this.scopeDescription}\u2026`, autocomplete: "off", spellcheck: "false" }
     });
+    this.useRegex = ((_a2 = this.recall) == null ? void 0 : _a2.useRegex) === true;
+    this.inputEl.value = (_c = (_b2 = this.recall) == null ? void 0 : _b2.query) != null ? _c : "";
     const regexBtn = searchRow.createEl("button", {
       cls: "mms-global-search-regex",
       attr: { type: "button", title: "\u6B63\u5219\u641C\u7D22" }
     });
     regexBtn.setText(".*");
+    regexBtn.toggleClass("is-active", this.useRegex);
     this.replaceRowEl = this.contentEl.createDiv({ cls: "mms-global-search-replace-row" });
     const replaceAllBtn = this.replaceRowEl.createEl("button", {
       cls: "mms-global-search-replace-all",
@@ -23638,11 +23771,16 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
       cls: "mms-global-search-replace-input",
       attr: { placeholder: "\u66FF\u6362\u4E3A\u2026", autocomplete: "off" }
     });
+    this.replaceInputEl.value = (_e = (_d = this.recall) == null ? void 0 : _d.replacement) != null ? _e : "";
+    this.replaceInputEl.addEventListener("input", () => this.publishRecallState());
     const rebuild = this.replaceRowEl.createEl("button", { cls: "mms-global-search-rebuild", attr: { type: "button", title: "\u91CD\u5EFA\u7D22\u5F15" } });
     (0, import_obsidian18.setIcon)(rebuild, "refresh-cw");
     this.summaryEl = this.contentEl.createDiv({ cls: "mms-global-search-summary" });
     this.resultsEl = this.contentEl.createDiv({ cls: "mms-global-search-results" });
-    const render = () => this.renderResults(this.inputEl.value);
+    const render = () => {
+      this.renderResults(this.inputEl.value);
+      this.publishRecallState();
+    };
     this.inputEl.addEventListener("input", render);
     this.inputEl.addEventListener("keydown", (event) => {
       if (event.key === "ArrowDown") {
@@ -23661,6 +23799,7 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
       this.useRegex = !this.useRegex;
       regexBtn.toggleClass("is-active", this.useRegex);
       render();
+      this.publishRecallState();
     });
     replaceAllBtn.addEventListener("click", async () => {
       const query = this.inputEl.value.trim();
@@ -23700,8 +23839,20 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
         rebuild.disabled = false;
       }
     });
-    this.renderResults("");
-    window.setTimeout(() => this.inputEl.focus(), 20);
+    this.renderResults(this.inputEl.value);
+    window.setTimeout(() => {
+      this.inputEl.focus();
+      if (this.inputEl.value) this.inputEl.select();
+    }, 20);
+  }
+  /** 把当前输入状态交给宿主保存，供下次打开该搜索范围时恢复。 */
+  publishRecallState() {
+    if (!this.onRecallChange || !this.inputEl || !this.replaceInputEl) return;
+    this.onRecallChange({
+      query: this.inputEl.value,
+      useRegex: this.useRegex,
+      replacement: this.replaceInputEl.value
+    });
   }
   /**
    * 在弹窗或视图关闭时释放临时 DOM、计时器和事件状态。
@@ -23713,6 +23864,7 @@ var GlobalMindMapSearchModal = class extends import_obsidian18.Modal {
       modalConnected: this.modalEl.isConnected,
       containerConnected: this.containerEl.isConnected
     });
+    this.publishRecallState();
     this.contentEl.empty();
   }
   /**
@@ -23891,10 +24043,6 @@ var MAX_DOCUMENT_CACHE_ENTRIES = 32;
 function normalizeArticleContextCachePath(value) {
   return value.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
 }
-function cloneJsonValue(value) {
-  if (typeof structuredClone === "function") return structuredClone(value);
-  return JSON.parse(JSON.stringify(value));
-}
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -24003,10 +24151,21 @@ var ArticleContextCacheStore = class {
     this.requestedPersistRevision = 0;
     this.persistedRevision = 0;
     this.persistRunner = null;
+    /** 磁盘预载只执行一次；启动阶段可以推迟它而不影响后续写入。 */
+    this.loadPromise = null;
   }
-  /** 从磁盘预载最近使用的有效快照；异常缓存会被忽略而不会阻断插件启动。 */
-  async initialize() {
-    this.entries.clear();
+  /**
+   * 从磁盘预载最近使用的有效快照；异常缓存会被忽略而不会阻断插件启动。
+   *
+   * 预载可以被推迟到启动之后（缓存文件可能达到数千万字符，`JSON.parse` 会长时间占用主线程），
+   * 因此这里必须满足两条约束：只加载一次；加载期间已经写入内存的新条目不会被磁盘旧快照覆盖。
+   */
+  initialize() {
+    if (!this.loadPromise) this.loadPromise = this.loadPersistedEntries();
+    return this.loadPromise;
+  }
+  /** 真正读取并解析持久缓存；失败只告警，不影响已存在的内存条目。 */
+  async loadPersistedEntries() {
     try {
       if (!await this.adapter.exists(this.cacheFile)) return;
       const source = await this.adapter.read(this.cacheFile);
@@ -24023,10 +24182,11 @@ var ArticleContextCacheStore = class {
         selected.push(snapshot);
         characters += size;
       }
-      for (const snapshot of selected.reverse()) this.entries.set(snapshot.filePath, snapshot);
+      for (const snapshot of selected.reverse()) {
+        if (!this.entries.has(snapshot.filePath)) this.entries.set(snapshot.filePath, snapshot);
+      }
     } catch (error) {
       console.warn("MindMap Studio article context cache load failed", error);
-      this.entries.clear();
     }
   }
   /**
@@ -24054,7 +24214,7 @@ var ArticleContextCacheStore = class {
     this.entries.delete(normalizedPath);
     this.entries.set(normalizedPath, snapshot);
     if (newestPath !== normalizedPath) this.markDirty();
-    return cloneJsonValue(snapshot.context);
+    return cloneJson(snapshot.context);
   }
   /** 写入一次完整文章族构建结果和构建结束时确认过的全部依赖版本。 */
   put(filePath, context, dependencies) {
@@ -24075,7 +24235,7 @@ var ArticleContextCacheStore = class {
       cacheRevision: ARTICLE_CONTEXT_CACHE_REVISION,
       filePath: normalizedPath,
       dependencies: Array.from(uniqueDependencies.values()),
-      context: cloneJsonValue(context),
+      context: cloneJson(context),
       updatedAt: now,
       lastAccessedAt: now
     };
@@ -24138,6 +24298,7 @@ var ArticleContextCacheStore = class {
   }
   /** 串行保存最新稳定快照，写入期间的新变化合并到下一轮。 */
   async runPersistLoop() {
+    if (this.loadPromise) await this.loadPromise.catch(() => void 0);
     while (this.persistedRevision < this.requestedPersistRevision) {
       const targetRevision = this.requestedPersistRevision;
       const content = JSON.stringify({
@@ -24191,7 +24352,7 @@ var MindMapDocumentCache = class {
     }
     this.entries.delete(path);
     this.entries.set(path, entry);
-    return cloneJsonValue(entry.document);
+    return cloneJson(entry.document);
   }
   /** 保存一个解析后的文档副本，并维持固定 LRU 容量。 */
   put(revision, document2) {
@@ -24199,7 +24360,7 @@ var MindMapDocumentCache = class {
     this.entries.delete(path);
     this.entries.set(path, {
       revision: { ...revision, path },
-      document: cloneJsonValue(document2)
+      document: cloneJson(document2)
     });
     while (this.entries.size > MAX_DOCUMENT_CACHE_ENTRIES) {
       const oldest = this.entries.keys().next().value;
@@ -25660,6 +25821,13 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
     this.pendingMindMapFocus = /* @__PURE__ */ new Map();
     /** Directory landing intents queued before TextFileView receives the parent/home file data. */
     this.pendingMindMapDirectory = /* @__PURE__ */ new Map();
+    /**
+     * 一次性「忽略已保存阅读位置」标记（文章分页器上一节/下一节）。
+     *
+     * 与 `pendingMindMapFocus` 同生命周期：打开前写入、`setViewData()` 创建编辑器时消费一次，
+     * 之后无论是否被消费都清空，避免泄漏到下一次普通打开。
+     */
+    this.pendingReadingResetPaths = /* @__PURE__ */ new Set();
     this.settings = DEFAULT_SETTINGS;
     /** 当前会话使用的显示模式；大纲模式不会写成下次启动默认值。 */
     this.activeDisplayMode = DEFAULT_SETTINGS.defaultViewMode;
@@ -25680,6 +25848,14 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
     this.globalSearchModal = null;
     /** 防止同一次全局快捷键在索引 ready await 期间重复创建两个 Modal。 */
     this.globalSearchLaunchPending = false;
+    /**
+     * 会话级搜索输入记忆：重新打开时延续上次关键词、正则开关与替换词。
+     *
+     * 只放内存、不写 settings：搜索词属于临时意图，Obsidian 重启后应当清空；
+     * 全局搜索与「当前导图族搜索」各自独立，避免互相覆盖。
+     */
+    this.globalSearchRecall = null;
+    this.familySearchRecall = null;
     this.fileExplorerFilterTimer = null;
     this.fileExplorerFilterFullScanPending = false;
     this.fileExplorerFilterRoots = /* @__PURE__ */ new Set();
@@ -25711,7 +25887,11 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
       articleCacheDirectory,
       (0, import_obsidian20.normalizePath)(`${articleCacheDirectory}/article-context-cache.json`)
     );
-    await this.articleContextCache.initialize();
+    window.setTimeout(() => {
+      void this.articleContextCache.initialize().catch((error) => {
+        this.logDebug("article-context", "cache-load-failed", { error });
+      });
+    }, 0);
     this.searchIndex = new MindMapSearchIndex(this.app, (0, import_obsidian20.normalizePath)(`${pluginDir}/mindmap-search-index.json`), MINDMAP_EXTENSION);
     this.searchIndexReady = this.searchIndex.initialize();
     this.registerView(VIEW_TYPE_MINDMAP_STUDIO, (leaf) => new MindMapStudioView(leaf, this));
@@ -26019,7 +26199,14 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
       (result) => this.openGlobalSearchResult(result),
       () => this.searchIndex.rebuildAll(),
       (results, query, replacement, useRegex) => this.replaceAllInSearchResults(results, query, replacement, useRegex),
-      (event, details) => this.logDebug("global-search-modal", event, details)
+      (event, details) => this.logDebug("global-search-modal", event, details),
+      void 0,
+      "\u5168\u5C40\u641C\u7D22\u601D\u7EF4\u5BFC\u56FE",
+      "\u6240\u6709\u5BFC\u56FE\u4E2D\u7684\u8282\u70B9\u6587\u5B57",
+      this.globalSearchRecall,
+      (state) => {
+        this.globalSearchRecall = state;
+      }
     );
     this.globalSearchModal = modal;
     modal.open();
@@ -26048,7 +26235,11 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
       (event, details) => this.logDebug("global-search-modal", event, details),
       familyPaths,
       "\u641C\u7D22\u5F53\u524D\u5BFC\u56FE\u53CA\u5B50\u5BFC\u56FE",
-      `\u201C${file.basename}\u201D\u53CA\u9012\u5F52\u5173\u8054\u7684\u5168\u90E8\u5B50\u5BFC\u56FE`
+      `\u201C${file.basename}\u201D\u53CA\u9012\u5F52\u5173\u8054\u7684\u5168\u90E8\u5B50\u5BFC\u56FE`,
+      this.familySearchRecall,
+      (state) => {
+        this.familySearchRecall = state;
+      }
     ).open();
   }
   /**
@@ -26555,7 +26746,7 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
   createSettingsWriter() {
     return new CoalescedJsonWriter({
       delayMs: 35,
-      snapshot: () => JSON.parse(JSON.stringify(this.settings)),
+      snapshot: () => cloneJson(this.settings),
       write: async (snapshot) => {
         await this.saveData(snapshot);
         const nextFilterSignature = fileExplorerFilterSignature(snapshot);
@@ -26871,7 +27062,7 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
    * 执行“reset all settings”相关的内部逻辑。该函数封装单一职责，供所属模块或类的上层流程复用。
    */
   async resetAllSettings() {
-    this.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    this.settings = cloneJson(DEFAULT_SETTINGS);
     this.activeDisplayMode = this.settings.defaultViewMode;
     this.runtimeDebugLog.setEnabled(false, "settings-reset");
     await this.saveSettings();
@@ -27059,7 +27250,7 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
     let parentNodeId = document2.navigation.parentNodeId;
     if (!parentNodeId) {
       const currentPath = (0, import_obsidian20.normalizePath)(file.path);
-      parentNodeId = (_b2 = flattenNodes(parentDocument.root).find((node) => {
+      parentNodeId = (_b2 = findNodeWhere(parentDocument.root, (node) => {
         var _a3, _b3;
         if (!((_a3 = node.submap) == null ? void 0 : _a3.path)) return false;
         return ((_b3 = this.resolveMindMapFile(node.submap.path, parentFile.path)) == null ? void 0 : _b3.path) === currentPath;
@@ -27211,7 +27402,7 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
       try {
         const parentDocument = await readFamilyDocument(parentFile);
         const currentPath = (0, import_obsidian20.normalizePath)(file.path);
-        parentNodeId = (_d = flattenNodes(parentDocument.root).find((node) => {
+        parentNodeId = (_d = findNodeWhere(parentDocument.root, (node) => {
           var _a3, _b3;
           if (!((_a3 = node.submap) == null ? void 0 : _a3.path)) return false;
           return ((_b3 = this.resolveMindMapFile(node.submap.path, parentFile.path)) == null ? void 0 : _b3.path) === currentPath;
@@ -27365,7 +27556,7 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
     if (!parentFile) return;
     const parentDocument = await this.readMindMapDocument(parentFile);
     const linkedNode = parentNodeId ? findNode(parentDocument.root, parentNodeId) : void 0;
-    const node = linkedNode != null ? linkedNode : flattenNodes(parentDocument.root).find((candidate) => {
+    const node = linkedNode != null ? linkedNode : findNodeWhere(parentDocument.root, (candidate) => {
       var _a2, _b2;
       return (0, import_obsidian20.normalizePath)((_b2 = (_a2 = candidate.submap) == null ? void 0 : _a2.path) != null ? _b2 : "") === oldPath;
     });
@@ -27399,6 +27590,13 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
     this.logDebug("navigation", "consume-pending-focus", { filePath: normalized2, nodeId, remaining: this.pendingMindMapFocus.size });
     return nodeId;
   }
+  /** Returns and clears the one-shot "ignore saved reading position" flag for a file being loaded. */
+  consumePendingReadingReset(filePath) {
+    const normalized2 = (0, import_obsidian20.normalizePath)(filePath);
+    const reset = this.pendingReadingResetPaths.delete(normalized2);
+    if (reset) this.logDebug("navigation", "consume-pending-reading-reset", { filePath: normalized2 });
+    return reset;
+  }
   /** Returns and clears a queued directory landing intent for the file being loaded. */
   consumePendingMindMapDirectory(filePath) {
     var _a2;
@@ -27416,23 +27614,27 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
   /**
    * 打开as mind map，并保持模型、界面和持久化状态的一致性。
    *
-   * @param file 目标 Obsidian 文件对象。
-   * @param preferredLeaf 该参数用于 open as mind map 流程中的输入或控制。
-   * @param focusNodeId 该参数用于 open as mind map 流程中的输入或控制。
-   */
-  async openAsMindMap(file, preferredLeaf, focusNodeId) {
+    * @param file 目标 Obsidian 文件对象。
+    * @param preferredLeaf 该参数用于 open as mind map 流程中的输入或控制。
+    * @param focusNodeId 该参数用于 open as mind map 流程中的输入或控制。
+    * @param resetReadingPosition 为 true 时本次打开忽略该文件已保存的阅读位置（分页器翻页）。
+    */
+  async openAsMindMap(file, preferredLeaf, focusNodeId, resetReadingPosition = false) {
     const leaf = preferredLeaf != null ? preferredLeaf : this.app.workspace.getLeaf(false);
-    this.logDebug("navigation", "open-view-start", { filePath: file.path, focusNodeId, preferredLeaf: Boolean(preferredLeaf), currentViewType: leaf.view.getViewType() });
+    this.logDebug("navigation", "open-view-start", { filePath: file.path, focusNodeId, resetReadingPosition, preferredLeaf: Boolean(preferredLeaf), currentViewType: leaf.view.getViewType() });
     if (focusNodeId) {
       this.pendingMindMapFocus.set(file.path, focusNodeId);
       this.logDebug("navigation", "queue-focus", { filePath: file.path, focusNodeId, queued: this.pendingMindMapFocus.size });
     }
+    if (resetReadingPosition) this.pendingReadingResetPaths.add((0, import_obsidian20.normalizePath)(file.path));
+    else this.pendingReadingResetPaths.delete((0, import_obsidian20.normalizePath)(file.path));
     await leaf.setViewState({
       type: VIEW_TYPE_MINDMAP_STUDIO,
       state: { file: file.path },
       active: true
     });
     this.app.workspace.revealLeaf(leaf);
+    this.pendingReadingResetPaths.delete((0, import_obsidian20.normalizePath)(file.path));
     this.logDebug("navigation", "open-view-state-complete", { filePath: file.path, focusNodeId, viewType: leaf.view.getViewType(), pendingStillQueued: this.pendingMindMapFocus.get(file.path) === focusNodeId });
     if (focusNodeId && this.pendingMindMapFocus.get(file.path) === focusNodeId) {
       this.pendingMindMapFocus.delete(file.path);
@@ -27540,7 +27742,7 @@ var MindMapStudioPlugin = class extends import_obsidian20.Plugin {
     const normalized2 = (0, import_obsidian20.normalizePath)(localPath);
     const target = this.app.vault.getAbstractFileByPath(normalized2);
     if (!(target instanceof import_obsidian20.TFile)) return false;
-    const referencedInDocument = (document2) => flattenNodes(document2.root).some((node) => nodeContentBlocks(node).some((block) => block.type === "file" && block.source === normalized2 || block.type === "image" && block.localSource === normalized2));
+    const referencedInDocument = (document2) => someNode(document2.root, (node) => nodeContentBlocks(node).some((block) => block.type === "file" && block.source === normalized2 || block.type === "image" && block.localSource === normalized2));
     const current = this.app.vault.getAbstractFileByPath(currentMindMapPath);
     if (current instanceof import_obsidian20.TFile) {
       try {
@@ -28052,7 +28254,7 @@ ${uploaded.url}`, 9e3);
       if (file.extension.toLowerCase() !== MINDMAP_EXTENSION) continue;
       try {
         const document2 = parseDocument(await this.app.vault.cachedRead(file), file.basename);
-        const referenced = flattenNodes(document2.root).some((node) => nodeContentBlocks(node).some((block) => {
+        const referenced = someNode(document2.root, (node) => nodeContentBlocks(node).some((block) => {
           var _a2;
           if (block.type !== "image") return false;
           if (pending.hash && block.contentHash === pending.hash) return true;
@@ -28078,7 +28280,7 @@ ${uploaded.url}`, 9e3);
   documentReferencesImage(document2, image) {
     var _a2;
     const urls = new Set([image.source, ...((_a2 = image.remoteSources) != null ? _a2 : []).map((source) => source.url)].filter((value) => /^https?:\/\//i.test(value)));
-    return flattenNodes(document2.root).some((node) => nodeContentBlocks(node).some((block) => {
+    return someNode(document2.root, (node) => nodeContentBlocks(node).some((block) => {
       var _a3;
       if (block.type !== "image") return false;
       if (image.contentHash && block.contentHash === image.contentHash) return true;
@@ -28402,7 +28604,7 @@ ${uploaded.url}`, 9e3);
     const current = this.app.vault.getAbstractFileByPath(currentMindMapPath);
     if (current instanceof import_obsidian20.TFile) {
       const doc = parseDocument(await this.app.vault.read(current), current.basename);
-      const stillUsed = flattenNodes(doc.root).some((node) => nodeContentBlocks(node).some((block) => block.type === "image" && block.id !== blockId && (block.source === normalized2 || block.localSource === normalized2)));
+      const stillUsed = someNode(doc.root, (node) => nodeContentBlocks(node).some((block) => block.type === "image" && block.id !== blockId && (block.source === normalized2 || block.localSource === normalized2)));
       if (stillUsed) return false;
     }
     for (const file of this.app.vault.getFiles()) {
@@ -28455,14 +28657,14 @@ ${uploaded.url}`, 9e3);
     const title = (nodePlainText(node) || "\u5B50\u5BFC\u56FE").trim();
     const document2 = this.createConfiguredDocument(title);
     if (includeNodeContent) {
-      document2.root.children = JSON.parse(JSON.stringify(node.children));
-      if (node.content) document2.root.content = JSON.parse(JSON.stringify(node.content));
-      if (node.richText) document2.root.richText = JSON.parse(JSON.stringify(node.richText));
+      document2.root.children = cloneJson(node.children);
+      if (node.content) document2.root.content = cloneJson(node.content);
+      if (node.richText) document2.root.richText = cloneJson(node.richText);
       document2.root.note = node.note;
       document2.root.tags = (_a2 = node.tags) == null ? void 0 : _a2.slice();
       document2.root.icon = node.icon;
-      if (node.code) document2.root.code = JSON.parse(JSON.stringify(node.code));
-      if (node.table) document2.root.table = JSON.parse(JSON.stringify(node.table));
+      if (node.code) document2.root.code = cloneJson(node.code);
+      if (node.table) document2.root.table = cloneJson(node.table);
     } else {
       document2.root.content = [{ id: `${document2.root.id}_title`, type: "text", text: title }];
     }
@@ -28518,7 +28720,7 @@ ${uploaded.url}`, 9e3);
    * @param preferredLeaf 该参数用于 open mind map path 流程中的输入或控制。
    * @param focusNodeId 该参数用于 open mind map path 流程中的输入或控制。
    */
-  async openMindMapPath(path, sourcePath = "", preferredLeaf, focusNodeId) {
+  async openMindMapPath(path, sourcePath = "", preferredLeaf, focusNodeId, resetReadingPosition = false) {
     const normalized2 = (0, import_obsidian20.normalizePath)(path.replace(/^\[\[|\]\]$/g, ""));
     this.logDebug("navigation", "open-path-request", { path, normalized: normalized2, sourcePath, focusNodeId });
     const direct = this.app.vault.getAbstractFileByPath(normalized2);
@@ -28529,8 +28731,8 @@ ${uploaded.url}`, 9e3);
       return;
     }
     const resolvedFocusNodeId = await this.resolveNavigationFocusNode(resolved, sourcePath, focusNodeId);
-    this.logDebug("navigation", "open-path-resolved", { targetPath: resolved.path, requestedFocusNodeId: focusNodeId, resolvedFocusNodeId });
-    await this.openAsMindMap(resolved, preferredLeaf, resolvedFocusNodeId);
+    this.logDebug("navigation", "open-path-resolved", { targetPath: resolved.path, requestedFocusNodeId: focusNodeId, resolvedFocusNodeId, resetReadingPosition });
+    await this.openAsMindMap(resolved, preferredLeaf, resolvedFocusNodeId, resetReadingPosition);
   }
   /** Opens a parent/home map as its generated directory without treating the mount node as an article chapter target. */
   async openArticleDirectoryPath(path, sourcePath = "", preferredLeaf, focusNodeId) {
@@ -28582,7 +28784,7 @@ ${uploaded.url}`, 9e3);
             return declaredNodeId;
           }
         }
-        const mountNode = flattenNodes(targetDocument.root).find((node) => {
+        const mountNode = findNodeWhere(targetDocument.root, (node) => {
           var _a3, _b3;
           if (!((_a3 = node.submap) == null ? void 0 : _a3.path)) return false;
           return ((_b3 = this.resolveMindMapFile(node.submap.path, targetFile.path)) == null ? void 0 : _b3.path) === sourceFile.path;
@@ -28937,7 +29139,7 @@ ${uploaded.url}`, 9e3);
       return;
     }
     await this.migrateSubmapAssets(submapDoc, parentFile, true);
-    const merged = JSON.parse(JSON.stringify(submapDoc.root.children));
+    const merged = cloneJson(submapDoc.root.children);
     targetNode.children.push(...merged);
     targetNode.submap = void 0;
     await this.app.vault.modify(parentFile, serializeDocument(parentDoc));

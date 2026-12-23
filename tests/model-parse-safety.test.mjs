@@ -77,6 +77,41 @@ test("parseDocument falls back to Markdown import only for JSON syntax errors", 
   assert.equal(document.root.children.length, 0);
 });
 
+test("cloneJson deep-copies nested values without sharing references", () => {
+  const source = { a: 1, nested: { list: [1, 2], label: "底层" } };
+  const clone = model.cloneJson(source);
+
+  assert.deepEqual(clone, source);
+  assert.notEqual(clone, source);
+  assert.notEqual(clone.nested, source.nested);
+  assert.notEqual(clone.nested.list, source.nested.list);
+
+  clone.nested.list.push(3);
+  clone.nested.label = "改";
+  assert.deepEqual(source.nested.list, [1, 2]);
+  assert.equal(source.nested.label, "底层");
+});
+
+test("cloneDocument and cloneNodeWithFreshIds stay isolated from their source", () => {
+  const document = model.normalizeDocument({
+    title: "克隆",
+    root: { text: "根", children: [{ text: "子" }] }
+  }, "克隆");
+
+  const copy = model.cloneDocument(document);
+  assert.deepEqual(copy, document);
+  assert.notEqual(copy.root, document.root);
+  assert.equal(copy.root.children.length, document.root.children.length);
+
+  copy.root.children.length = 0;
+  assert.equal(document.root.children.length, 1, "cloning must not share the children array");
+
+  const fresh = model.cloneNodeWithFreshIds(document.root);
+  assert.equal(fresh.children.length, document.root.children.length);
+  assert.notEqual(fresh.id, document.root.id);
+  assert.notEqual(fresh.children[0].id, document.root.children[0].id);
+});
+
 test("parseJsonDocument only swallows JSON syntax errors and rethrows everything else", () => {
   const body = modelSource.match(/function parseJsonDocument\(value: string, fallbackTitle: string\): MindMapDocument \| null \{[\s\S]*?\n\}/)?.[0] ?? "";
   assert.ok(body, "parseJsonDocument should remain in model.ts");

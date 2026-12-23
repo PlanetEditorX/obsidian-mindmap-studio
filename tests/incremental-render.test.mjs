@@ -325,7 +325,7 @@ test("article context gates the first paint and landing transitions are symmetri
   assert.match(viewSource, /this\.articleContextReady = true/);
   assert.match(mainSource, /pendingMindMapFocus\.set\(file\.path, focusNodeId\)/);
   assert.match(mainSource, /resolveNavigationFocusNode\(resolved, sourcePath, focusNodeId\)/);
-  assert.match(mainSource, /openAsMindMap\(resolved, preferredLeaf, resolvedFocusNodeId\)/);
+  assert.match(mainSource, /openAsMindMap\(resolved, preferredLeaf, resolvedFocusNodeId, resetReadingPosition\)/);
   assert.match(mainSource, /onProgress\?: \(progress: ArticleContextProgress\) => void/);
   assert.match(editorSource, /setArticleContextLoadingProgress\(progress: ArticleContextProgress \| null\)/);
   assert.match(viewSource, /setArticleContextLoadingProgress\(\{[\s\S]*phase: "prepare"/);

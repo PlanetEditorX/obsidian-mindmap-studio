@@ -7,6 +7,7 @@
 
 import { App, Modal, Notice } from "obsidian";
 import {
+  cloneJson,
   newId,
   parseFencedCode,
   parseMarkdownTable,
@@ -39,7 +40,7 @@ function cloneTable(table: MindMapTable | undefined): MindMapTable {
       source: "manual"
     };
   }
-  return JSON.parse(JSON.stringify(table)) as MindMapTable;
+  return cloneJson(table);
 }
 
 /**

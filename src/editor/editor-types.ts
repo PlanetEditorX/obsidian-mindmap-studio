@@ -84,7 +84,13 @@ export interface MindMapEditorCallbacks {
   onDeleteSubmap: (submap: MindMapSubmap) => Promise<boolean>;
   onExtractToSubmap: (node: MindMapNode) => Promise<MindMapSubmap>;
   onMergeFromSubmap: () => Promise<void>;
-  onOpenMindMap: (path: string, focusNodeId?: string) => void | Promise<void>;
+  /**
+   * 打开另一张导图。
+   *
+   * @param startAtSectionTop 为 true 时忽略该导图已保存的阅读位置，直接落到 `focusNodeId`
+   *（文章分页器的「上一节/下一节」使用）；目录、父级与链接入口不传，保持恢复进度。
+   */
+  onOpenMindMap: (path: string, focusNodeId?: string, startAtSectionTop?: boolean) => void | Promise<void>;
   onOpenArticleDirectory: (path: string, focusNodeId?: string) => void | Promise<void>;
   onSearchMapFamily: () => void;
   onGlobalSearch: () => void;

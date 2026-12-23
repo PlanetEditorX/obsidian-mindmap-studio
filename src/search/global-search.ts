@@ -91,6 +91,16 @@ function normalized(value: string): string {
 }
 
 /**
+ * 让出一次宏任务，供索引重建在文件之间释放主线程。
+ *
+ * 索引重建的 `parseDocument()` 是同步 CPU，无法在其中切分；只能在文件边界让出，
+ * 让启动与首帧、用户输入有机会插到两个大文件之间。
+ */
+function yieldToMainThread(): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+/**
  * 执行“compact”相关的内部逻辑。该函数封装单一职责，供所属模块或类的上层流程复用。
  *
  * @param value 待校验、转换或比较的输入值。
@@ -384,6 +394,8 @@ export class MindMapSearchIndex {
    */
   async initialize(): Promise<void> {
     await this.load();
+    // 先把控制权交回宿主，避免「读索引 → 立刻重建」在启动首帧里连成一整段同步工作。
+    await yieldToMainThread();
     await this.rebuildChangedFiles();
   }
 
@@ -696,13 +708,17 @@ export class MindMapSearchIndex {
       for (const path of Object.keys(this.data.files)) {
         if (!currentPaths.has(path)) delete this.data.files[path];
       }
-      const promises: Promise<void>[] = [];
+      // 串行逐文件解析：`parseDocument` 是同步 CPU（大导图可达数百毫秒），
+      // 并发 Promise.all 会让多个大文件的解析在相邻微任务里连成一整段阻塞启动。
+      // 每处理完一个文件就让出一次宏任务，索引状态与最终结果不变。
+      let indexedCount = 0;
       for (const file of files) {
         const indexed = this.data.files[file.path];
         if (!force && indexed && indexed.mtime === file.stat.mtime && indexed.size === file.stat.size) continue;
-        promises.push(this.indexFile(file));
+        await this.indexFile(file);
+        indexedCount += 1;
+        await yieldToMainThread();
       }
-      await Promise.all(promises);
       this.data.generatedAt = new Date().toISOString();
       this.ready = true;
       await this.saveNow();
@@ -853,6 +869,18 @@ function appendHighlightedText(container: HTMLElement, text: string, query: stri
 }
 
 /**
+ * 一次搜索弹窗的可恢复输入状态。
+ *
+ * 由宿主保存在内存中，用于「关掉再打开时延续上次搜索」；不写入插件设置，
+ * 因此 Obsidian 重启后自然清空，避免把临时搜索词沉淀成持久配置。
+ */
+export interface MindMapSearchRecallState {
+  query: string;
+  useRegex: boolean;
+  replacement: string;
+}
+
+/**
  * GlobalMindMapSearchModal 的主要实现类。负责封装相关状态、生命周期和对外操作，避免调用方直接操作内部数据结构。
  */
 export class GlobalMindMapSearchModal extends Modal {
@@ -879,6 +907,8 @@ export class GlobalMindMapSearchModal extends Modal {
    * @param scopePaths 该参数用于 constructor 流程中的输入或控制。
    * @param scopeTitle 该参数用于 constructor 流程中的输入或控制。
    * @param scopeDescription 该参数用于 constructor 流程中的输入或控制。
+   * @param recall 上一次关闭时保存的搜索输入；为空时打开即空白搜索。
+   * @param onRecallChange 输入变化回调，宿主用它把状态留在内存里供下次打开恢复。
    */
   constructor(
     app: App,
@@ -890,7 +920,9 @@ export class GlobalMindMapSearchModal extends Modal {
     private readonly onDebug?: (event: string, details?: unknown) => void,
     private readonly scopePaths?: ReadonlySet<string>,
     private readonly scopeTitle = "全局搜索思维导图",
-    private readonly scopeDescription = "所有导图中的节点文字"
+    private readonly scopeDescription = "所有导图中的节点文字",
+    private readonly recall?: MindMapSearchRecallState | null,
+    private readonly onRecallChange?: (state: MindMapSearchRecallState) => void
   ) {
     super(app);
   }
@@ -916,11 +948,15 @@ export class GlobalMindMapSearchModal extends Modal {
       cls: "mms-global-search-input",
       attr: { placeholder: `搜索${this.scopeDescription}…`, autocomplete: "off", spellcheck: "false" }
     });
+    // 会话内延续上次搜索：只恢复输入控件状态，结果仍按当前索引实时查询。
+    this.useRegex = this.recall?.useRegex === true;
+    this.inputEl.value = this.recall?.query ?? "";
     const regexBtn = searchRow.createEl("button", {
       cls: "mms-global-search-regex",
       attr: { type: "button", title: "正则搜索" }
     });
     regexBtn.setText(".*");
+    regexBtn.toggleClass("is-active", this.useRegex);
 
     // Replace bar (always visible)
     this.replaceRowEl = this.contentEl.createDiv({ cls: "mms-global-search-replace-row" });
@@ -934,13 +970,18 @@ export class GlobalMindMapSearchModal extends Modal {
       cls: "mms-global-search-replace-input",
       attr: { placeholder: "替换为…", autocomplete: "off" }
     });
+    this.replaceInputEl.value = this.recall?.replacement ?? "";
+    this.replaceInputEl.addEventListener("input", () => this.publishRecallState());
     const rebuild = this.replaceRowEl.createEl("button", { cls: "mms-global-search-rebuild", attr: { type: "button", title: "重建索引" } });
     setIcon(rebuild, "refresh-cw");
 
     this.summaryEl = this.contentEl.createDiv({ cls: "mms-global-search-summary" });
     this.resultsEl = this.contentEl.createDiv({ cls: "mms-global-search-results" });
 
-    const render = (): void => this.renderResults(this.inputEl.value);
+    const render = (): void => {
+      this.renderResults(this.inputEl.value);
+      this.publishRecallState();
+    };
     this.inputEl.addEventListener("input", render);
     this.inputEl.addEventListener("keydown", (event) => {
       if (event.key === "ArrowDown") {
@@ -959,6 +1000,7 @@ export class GlobalMindMapSearchModal extends Modal {
       this.useRegex = !this.useRegex;
       regexBtn.toggleClass("is-active", this.useRegex);
       render();
+      this.publishRecallState();
     });
 
     replaceAllBtn.addEventListener("click", async () => {
@@ -1000,8 +1042,22 @@ export class GlobalMindMapSearchModal extends Modal {
       }
     });
 
-    this.renderResults("");
-    window.setTimeout(() => this.inputEl.focus(), 20);
+    this.renderResults(this.inputEl.value);
+    window.setTimeout(() => {
+      this.inputEl.focus();
+      // 恢复上次关键词时全选，直接输入即可替换，不必先手动清空。
+      if (this.inputEl.value) this.inputEl.select();
+    }, 20);
+  }
+
+  /** 把当前输入状态交给宿主保存，供下次打开该搜索范围时恢复。 */
+  private publishRecallState(): void {
+    if (!this.onRecallChange || !this.inputEl || !this.replaceInputEl) return;
+    this.onRecallChange({
+      query: this.inputEl.value,
+      useRegex: this.useRegex,
+      replacement: this.replaceInputEl.value
+    });
   }
 
   /**
@@ -1013,6 +1069,8 @@ export class GlobalMindMapSearchModal extends Modal {
       modalConnected: this.modalEl.isConnected,
       containerConnected: this.containerEl.isConnected
     });
+    // 关闭前再取一次，覆盖「输入后未触发 input 事件就关闭」以及结果跳转等路径。
+    this.publishRecallState();
     this.contentEl.empty();
   }
 

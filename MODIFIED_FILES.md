@@ -1,6 +1,42 @@
 # Modified Files
 
-## 本轮工作区：CI 文章快捷键与节点聚焦测试同步（无运行时代码修改）
+## 本轮工作区：移动端浮动按钮避让 + 粘贴 Markdown 导入
+
+- `styles.css`：`.mms-article-scroll-top` 位置改为 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 变量；新增 `body.is-mobile` / `body.is-phone` 与 `@media (max-width: 720px)` 覆盖，叠加 `env(safe-area-inset-*)`，避免与 Obsidian 底部导航栏重叠。
+- `src/editor/editor-modals.ts`：导入区新增「导入 Markdown 文本」按钮（`markdownToDocument()` 解析粘贴内容，沿用 `applyImport` 的子节点/替换与撤销链路），空内容与 JSON 前缀守卫，只读模式移除该按钮，说明文字同步。
+- `src/editor/editor-types.ts`、`src/editor/article-renderer.ts`、`src/editor/editor.ts`：`onOpenMindMap` 增加可选 `startAtSectionTop`；分页器「上一节/下一节」传 `true`，目录/父级/链接保持默认。
+- `src/main.ts`：新增一次性 `pendingReadingResetPaths` 与 `consumePendingReadingReset()`；`openMindMapPath` / `openAsMindMap` 增加 `resetReadingPosition` 并在 `setViewState()` 后无条件清空标记。
+- `src/view.ts`：新增 `suppressReadingRestorePath`，在 `setViewData()` 读取编辑器选项前消费标记，`getEditorOptions()` 对本次打开返回 `readingLocation: null`。
+- `tests/reading-editor-contract.test.mjs`（2 条）、`tests/import-mode.test.mjs`（1 条）、`tests/incremental-render.test.mjs`（同步断言）。
+- `docs/ARCHITECTURE.md`、`docs/FUNCTION_REFERENCE.md`、`CHANGELOG.md`、`TEST_RESULTS.md`：同步浮动控件避让边界与导入能力说明。
+
+## 上一轮工作区：启动去阻塞
+
+- `src/main.ts`：`onload()` 不再 `await this.articleContextCache.initialize()`，改为 `window.setTimeout(..., 0)` 延迟预载（失败仅记调试日志）。
+- `src/article/article-context-cache.ts`：`initialize()` 改为幂等（`loadPromise`），新增私有 `loadPersistedEntries()`；去掉无条件 `entries.clear()` 并改为合并（预载期间写入的内存条目优先）；`runPersistLoop()` 首轮写盘前先等预载结束。
+- `src/search/global-search.ts`：新增模块内 `yieldToMainThread()`；`initialize()` 在 `load()` 与 `rebuildChangedFiles()` 之间让出；`performRebuild()` 由 `Promise.all` 并发解析改为逐文件串行并在每个文件后让出。
+- `tests/article-context-cache.test.mjs`、`tests/global-search-contract.test.mjs`：新增 2 条专项断言并更新原启动顺序断言。
+- `docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/FUNCTION_REFERENCE.md`、`CHANGELOG.md`、`TEST_RESULTS.md`：同步启动性能边界与验证基线。
+
+## 上一轮工作区：搜索输入在会话内延续
+
+- `src/search/global-search.ts`：新增导出接口 `MindMapSearchRecallState`；`GlobalMindMapSearchModal` 构造新增可选 `recall` / `onRecallChange`，`onOpen()` 恢复关键词、正则开关与替换词并按现值实时搜索，关键词自动全选；新增 `publishRecallState()` 在输入/正则切换/关闭时回写。
+- `src/main.ts`：新增会话级 `globalSearchRecall` / `familySearchRecall` 字段（不写 settings），分别注入全局搜索与导图族搜索两个弹窗实例。
+- `tests/global-search-contract.test.mjs`：新增 2 条契约（恢复顺序与关闭前持久化、两类搜索记忆隔离）。
+- `docs/ARCHITECTURE.md`、`CHANGELOG.md`、`TEST_RESULTS.md`：同步搜索记忆边界与验证基线。
+
+## 上一轮工作区：大文档性能优化四项
+
+- `src/render/layout.ts`：`computeLayout()` 的画布边界由 4 次 `Math.min/max(...nodes.map(...))` 改为单次累加循环（同时构建 `byId`），消除全量数组物化与展开实参上限风险；空布局回退 0。
+- `src/core/node-tree.ts`：`walkNodes()` 访问器可返回 `true` 短路；新增 `someNode()` / `everyNode()` / `findNodeWhere()`；`findNode()` / `findParent()` 命中即停；`flattenNodes()` 访问器改为块级写法适配新签名。
+- `src/core/model.ts`：新增导出 `cloneJson<T>()`（`structuredClone` 优先、JSON 往返兜底）；`cloneDocument()` / `cloneNodeWithFreshIds()` 改为复用它；新增导出 `someNode` / `everyNode` / `findNodeWhere`。
+- `src/main.ts`：4 处 `flattenNodes(...).some(...)` → `someNode()`，4 处 `flattenNodes(...).find(...)` → `findNodeWhere()`；设置快照、默认设置重置、子导图建图内容与合并子导图共 6 处 JSON 往返克隆改为 `cloneJson()`。
+- `src/editor/editor.ts`：行内富文本编辑的宿主通知改为 `scheduleInlineContentNotify()` 合并（180ms 窗口 / 1s 强制发送），`flushInlineContentNotify()` 在失焦提交结算，`notifyDocumentChange()` 取代挂起通知，`destroy()` / `setDocument()` 丢弃挂起通知；`cleanEmptyNodes()` 预判改用 `someNode()`；图片删除快照改用 `cloneJson()`。
+- `src/editor/node-edit-modal.ts`、`src/editor/question-modal.ts`、`src/editor/content-modals.ts`、`src/article/article-context-cache.ts`：JSON 往返克隆改为 `cloneJson()`（删除 `article-context-cache.ts` 的私有 `cloneJsonValue`）。
+- `tests/layout-bounds.test.mjs`（新增）、`tests/node-tree.test.mjs`、`tests/model-parse-safety.test.mjs`、`tests/reading-editor-contract.test.mjs`、`package.json`：新增 9 条专项测试并登记 `test:unit`。
+- `docs/ARCHITECTURE.md`、`docs/DEVELOPMENT.md`、`docs/FUNCTION_REFERENCE.md`、`CHANGELOG.md`、`TEST_RESULTS.md`：同步性能约定、维护规则、函数参考与验证基线。
+
+## 上一轮工作区：CI 文章快捷键与节点聚焦测试同步（无运行时代码修改）
 
 - `tests/article-node-shortcuts.test.mjs`：从 `main.js` 提取并执行真实共享快捷键处理、保存后创建及聚焦方法，修复原测试在独立模拟 `handleKeydown` 时缺失委托方法的 7 个失败；新增物理修饰键兜底、分页等待和窗口捕获/命令注册验证。
 - `tests/node-creation-focus.test.mjs`、`tests/node-creation.test.mjs`：从旧版 3 个固定 rAF 匹配迁移到 `focusCreatedStructureNode()` 统一重试聚焦契约，修复其余 2 个失败。
