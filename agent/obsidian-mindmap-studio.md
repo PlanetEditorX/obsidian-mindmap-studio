@@ -4,7 +4,18 @@
 - 版本基线：工作区版本文件为 1.55.9（Git Release 已发布 v1.55.8）；本轮为「大文档性能优化四项」，交付追踪版本 1.55.9，交付后缀 762986。
 - 仓库规则：见根目录 `AGENTS.md`；每轮代码交付三份 ZIP（源码 / 安装 / Agent 交接）共用同一六位后缀；验证入口 `npm run verify`。
 
-## 当前状态（本轮：移动端浮动按钮避让 + 粘贴 Markdown 导入）
+## 当前状态（本轮：序列化与递归收敛）
+
+- 背景：v1.56.0 已随上一轮发布（远端 `chore(release): v1.56.0`，本地已同步）。用户随后问「还有什么优化的」，选择实施 1+4+5（序列化、递归收敛、Markdown 缩进）。
+- ① 结构变更快照去 JSON 往返（`src/editor/editor.ts`）：`createDetachedDocumentSnapshot(true)` 原先 `history.createSnapshot()` + `restoreSnapshot()`（整份 `JSON.stringify` 再 `JSON.parse`）。现改为 `documentSnapshotJson = null` 后 `cloneJson(this.document)`（structuredClone 优先）；字符串快照改由下一次 `captureHistorySnapshot()` 生成，每次结构变更少一次全量反序列化。缓存命中路径（`forceSerialize=false`）不变。
+- ② 递归收敛（全部改为显式栈，输出顺序与递归版一致）：`buildHierarchyFocusOrder()`（`incremental-render.ts`）、`buildBranchColorMap()`（`layout.ts`）、`resolveLayoutCollisions()` 的 `descendants`（`collision-layout.ts`）、`reading-location.ts` 的 `findNode()` / `findAncestors()`、`outline-renderer.ts` 的大纲行渲染（抽出 `renderOutlineRow()` 由栈驱动）、`documentToMarkdown()`（`model.ts`）。
+- ③ 缩进缓存（`model.ts`）：`documentToMarkdown()` 的缩进前缀按层级缓存，替代每个节点 `"  ".repeat(depth - 1)`（原成本 O(节点数 × 深度)）。
+- 测试：新增 7 条——`incremental-render`（20000 层聚焦顺序、碰撞子代收集无递归）、`reading-location`（20000 层 `nodeFallbackIds` 与 `resolveReadingLocation`）、`layout-bounds`（20000 层分支配色）、`model-parse-safety`（缩进缓存与层级正确、`documentToMarkdown` 显式栈）、`document-snapshot-reuse`（结构变更直接克隆）。
+- 验证：`npm run verify` 完整通过——`test:unit` **533 / 533**（新增 7 条）、`test:regression` 通过、`test:docs` **1359 处命名声明（64 个源模块）**、`test:repo` 通过、`tsc --noEmit` + production esbuild 通过；`docs/FUNCTION_REFERENCE.md` 已重新生成；`docs/ARCHITECTURE.md` 更新「显式栈覆盖范围」与「结构变更用 cloneJson 生成隔离副本」。
+- 状态：本轮改动**未提交**（上轮已发布 v1.56.0），等待确认后可作为 v1.56.1 提交发布。
+- 待手工验证：大文档连续增删/拖动节点时保存提示与撤销栈不变；Markdown/Word 导出层级缩进与顺序与上一版一致；深链文档打开、导出、大纲渲染不卡死。
+
+### 上一轮工作区（移动端浮动按钮避让 + 粘贴 Markdown 导入）
 
 - 触发：用户反馈三点——手机端「回到顶部」浮动按钮与 Obsidian 自带底部导航栏重叠；导入只能选文件，希望直接粘贴 Markdown 转成节点；以及「点『下一节』是否应从节首开始」。第三点已与用户确认：**翻页一律到节首，目录进入保留进度**，本轮一并实施。
 - 修复①（`styles.css`）：`.mms-article-scroll-top` 原为写死 `position: fixed; right: 28px; bottom: 28px`，移动端会压住宿主底部导航。现改为 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 两个变量：桌面仍 28px；`body.is-mobile` / `body.is-phone` 覆盖为 `calc(96px + env(safe-area-inset-bottom, 0px))`，`@media (max-width: 720px)` 覆盖为 `calc(88px + env(...))`，并叠加 `env(safe-area-inset-right)`。
@@ -263,12 +274,13 @@
 
 ## 验证基线
 
-- `npm run verify` 本机完整通过：`test:unit` **526/526**、`test:regression` 全部通过、`test:docs` 全部通过（1359 处命名声明 / 64 个源模块）、`test:repo` 通过、`tsc --noEmit` 与 production esbuild 通过（含分页器节首定位、移动端浮动按钮避让、粘贴 Markdown 导入、启动去阻塞、搜索会话记忆、布局边界、查询短路、克隆 API 与行内通知防抖的专项测试）。
+- `npm run verify` 本机完整通过：`test:unit` **533/533**、`test:regression` 全部通过、`test:docs` 全部通过（1359 处命名声明 / 64 个源模块）、`test:repo` 通过、`tsc --noEmit` 与 production esbuild 通过（含序列化与递归收敛、分页器节首定位、移动端浮动按钮避让、粘贴 Markdown 导入、启动去阻塞、搜索会话记忆、布局边界、查询短路、克隆 API 与行内通知防抖的专项测试）。
 - 详细数据见根目录 `TEST_RESULTS.md`。
 
 ## 待验证事项（需真实 Obsidian 桌面端手工冒烟）
 
-- **分页器节首定位（本轮，待实测）**：文章某节点阅读到一半后点「下一节」，应落在下一节开头（不是该节上次读到一半的位置）；点「上一节」同样回到上一节开头；随后从目录再进入同一小节，仍应恢复上次阅读进度。
+- **序列化与递归收敛（本轮，待实测）**：大文档连续增删/拖动节点时「保存中… → 已保存」与撤销/重做行为不变；Markdown/Word 导出的层级缩进、节点顺序与上一版一致；数千层深链文档打开、大纲渲染与导出不报错。
+- **分页器节首定位（上一轮，待实测）**：文章某节点阅读到一半后点「下一节」，应落在下一节开头（不是该节上次读到一半的位置）；点「上一节」同样回到上一节开头；随后从目录再进入同一小节，仍应恢复上次阅读进度。
 - **移动端浮动按钮避让（本轮，待实测）**：手机端进入文章/通读并向下滚动，右下浮动按钮出现后应与 Obsidian 自带底部导航栏、手势提示条保持间距，不再重叠；横屏与窄窗口同样生效。
 - **粘贴 Markdown 导入（本轮，待实测）**：复制一段多级 Markdown（`#`/`##` 标题 + `-` 列表 + 段落）粘进「导入与导出 → 文本框」，点「导入 Markdown 文本」，应生成对应层级节点并可一键撤销；内容为空或为 JSON 时给出对应提示；只读模式下按钮不存在。
 - **启动去阻塞（上一轮，待实测）**：在缓存与索引都较大的仓库里打开 Obsidian，界面应立即可交互，不再出现数秒无响应；首次进入文章/通读模式若预载尚未完成，会多一次「重建文章上下文」（预期，不应报错）；全局搜索仍需返回全部结果，重建期间摘要显示「正在建立索引…」。

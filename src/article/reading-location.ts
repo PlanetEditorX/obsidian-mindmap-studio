@@ -9,27 +9,34 @@
 
 import type { MindMapDocument, MindMapNode } from "../core/model";
 
+// 与 node-tree 的约定一致：深链文档不得依赖递归调用栈。
 const findNode = (root: MindMapNode, id: string): MindMapNode | null => {
-  if (root.id === id) return root;
-  for (const child of root.children) {
-    const found = findNode(child, id);
-    if (found) return found;
+  const stack: MindMapNode[] = [root];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.id === id) return node;
+    for (let index = node.children.length - 1; index >= 0; index -= 1) stack.push(node.children[index]!);
   }
   return null;
 };
 
 const findAncestors = (root: MindMapNode, id: string): MindMapNode[] => {
   const path: MindMapNode[] = [];
-  const visit = (node: MindMapNode): boolean => {
-    if (node.id === id) return true;
-    for (const child of node.children) {
-      path.push(node);
-      if (visit(child)) return true;
-      path.pop();
+  const stack: Array<{ node: MindMapNode; childIndex: number }> = [{ node: root, childIndex: 0 }];
+  while (stack.length) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.node.id === id) return path.slice();
+    if (frame.childIndex >= frame.node.children.length) {
+      stack.pop();
+      if (stack.length) path.pop();
+      continue;
     }
-    return false;
-  };
-  return visit(root) ? path : [];
+    const child = frame.node.children[frame.childIndex]!;
+    frame.childIndex += 1;
+    path.push(frame.node);
+    stack.push({ node: child, childIndex: 0 });
+  }
+  return [];
 };
 
 /** 同一物理导图内，从精确节点向根节点回退的一条候选链。 */

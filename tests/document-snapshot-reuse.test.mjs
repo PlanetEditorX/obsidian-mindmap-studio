@@ -38,6 +38,14 @@ test("view reuses the detached change snapshot instead of recloning the full doc
   assert.equal((viewSource.match(/\.getDocument\(\)/g) ?? []).length, 0, "host view should not request repeated full-tree editor clones");
 });
 
+test("structural changes clone the detached snapshot instead of re-parsing JSON", async () => {
+  const editorSource = await readFile(path.join(rootDir, "src/editor/editor.ts"), "utf8");
+  const helper = methodBlock(editorSource, "private createDetachedDocumentSnapshot", "getDocument(): MindMapDocument");
+  assert.match(helper, /if \(forceSerialize\) \{[\s\S]*this\.documentSnapshotJson = null;[\s\S]*return cloneJson\(this\.document\);/, "the post-mutation copy must be cloned directly");
+  assert.doesNotMatch(helper, /forceSerialize\s*\?[\s\S]*history\.createSnapshot/, "the post-mutation path must not stringify the whole document");
+  assert.match(helper, /const snapshot = this\.currentDocumentSnapshotJson\(\);[\s\S]*history\.restoreSnapshot\(snapshot\)/, "cache hits still restore from the shared revision string");
+});
+
 test("read-only host consumers use the current revision snapshot for search, AI, recognition, and article rebuild", async () => {
   const viewSource = await readFile(path.join(rootDir, "src/view.ts"), "utf8");
 

@@ -1,5 +1,14 @@
 # Test Results
 
+## 本轮：序列化与递归收敛（大文档内部成本）
+
+- 结构变更快照：`MindMapEditor.createDetachedDocumentSnapshot(true)` 不再 `history.createSnapshot()` + `restoreSnapshot()`（整份 `JSON.stringify` + `JSON.parse`），改为置空 `documentSnapshotJson` 后 `cloneJson(this.document)`（structuredClone 优先）；字符串快照留给下一次 `captureHistorySnapshot()`。缓存命中路径（`forceSerialize=false`）仍复用同一修订字符串。
+- 递归收敛：`buildHierarchyFocusOrder()`（`incremental-render.ts`）、`buildBranchColorMap()`（`layout.ts`）、`resolveLayoutCollisions()` 的 `descendants`（`collision-layout.ts`）、`reading-location.ts` 的 `findNode()` / `findAncestors()`、`outline-renderer.ts` 的大纲行渲染、`documentToMarkdown()`（`model.ts`）全部改为显式栈，保持父先于子、同级左到右的输出顺序。
+- 缩进缓存：`documentToMarkdown()` 用按层缓存的缩进前缀替代每个节点的 `"  ".repeat(depth - 1)`。
+- 专项测试：`tests/incremental-render.test.mjs` 新增 2 条（20000 层聚焦顺序、碰撞子代收集无递归）；`tests/reading-location.test.mjs` 新增 1 条（20000 层 `nodeFallbackIds` 与 `resolveReadingLocation`）；`tests/layout-bounds.test.mjs` 新增 1 条（20000 层分支配色）；`tests/model-parse-safety.test.mjs` 新增 2 条（缩进缓存与层级正确、`documentToMarkdown` 使用显式栈）；`tests/document-snapshot-reuse.test.mjs` 新增 1 条（结构变更直接克隆、不再回退 JSON 往返）。
+- 本机 `npm run verify` 完整通过：`test:unit` **533 / 533**（新增 7 条）、`test:regression` 全部通过、`test:docs` 全部通过、`test:repo` 通过、`tsc --noEmit` + production esbuild 通过。
+- 待真实 Obsidian 手工验证：大文档连续增删/拖动节点时保存提示与撤销栈行为不变；Markdown/Word 导出的层级缩进与节点顺序与上一版一致；深链文档打开、导出与大纲渲染不再卡死或报错。
+
 ## 本轮：移动端浮动按钮避让 + 粘贴 Markdown 导入
 
 - 移动端「回到顶部」浮动按钮：`.mms-article-scroll-top` 的位置从写死 `right/bottom: 28px` 改为 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 两个变量；新增 `body.is-mobile` / `body.is-phone` 覆盖（`calc(96px + env(safe-area-inset-bottom, 0px))`）与 `@media (max-width: 720px)` 覆盖（`calc(88px + env(...))`），桌面位置不变。规避与 Obsidian 自带底部导航栏/手势区重叠。

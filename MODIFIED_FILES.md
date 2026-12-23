@@ -1,6 +1,13 @@
 # Modified Files
 
-## 本轮工作区：移动端浮动按钮避让 + 粘贴 Markdown 导入
+## 本轮工作区：序列化与递归收敛
+
+- `src/editor/editor.ts`：`createDetachedDocumentSnapshot(true)` 改为置空快照缓存 + `cloneJson(this.document)`，结构变更不再整份 `JSON.stringify` + `JSON.parse`。
+- `src/render/incremental-render.ts`、`src/render/layout.ts`、`src/render/collision-layout.ts`、`src/article/reading-location.ts`、`src/editor/outline-renderer.ts`、`src/core/model.ts`：剩余递归遍历改为显式栈；`documentToMarkdown()` 增加按层缓存的缩进前缀。
+- `tests/incremental-render.test.mjs`、`tests/reading-location.test.mjs`、`tests/layout-bounds.test.mjs`、`tests/model-parse-safety.test.mjs`、`tests/document-snapshot-reuse.test.mjs`：新增 7 条深链与契约断言。
+- `docs/ARCHITECTURE.md`、`docs/FUNCTION_REFERENCE.md`、`CHANGELOG.md`、`TEST_RESULTS.md`：同步显式栈覆盖范围与快照策略。
+
+## 上一轮工作区：移动端浮动按钮避让 + 粘贴 Markdown 导入
 
 - `styles.css`：`.mms-article-scroll-top` 位置改为 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 变量；新增 `body.is-mobile` / `body.is-phone` 与 `@media (max-width: 720px)` 覆盖，叠加 `env(safe-area-inset-*)`，避免与 Obsidian 底部导航栏重叠。
 - `src/editor/editor-modals.ts`：导入区新增「导入 Markdown 文本」按钮（`markdownToDocument()` 解析粘贴内容，沿用 `applyImport` 的子节点/替换与撤销链路），空内容与 JSON 前缀守卫，只读模式移除该按钮，说明文字同步。

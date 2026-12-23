@@ -78,6 +78,21 @@ test("computeLayout bounds stay exact for a wide layout far past the spread-argu
   assert.ok(Number.isFinite(layout.minX) && Number.isFinite(layout.maxY));
 });
 
+test("branch color map walks a chain far deeper than the call stack", () => {
+  const DEPTH = 20000;
+  const root = createNode("root", "根");
+  let current = root;
+  for (let index = 0; index < DEPTH; index += 1) {
+    const child = createNode(`n${index}`, `节点 ${index}`);
+    current.children.push(child);
+    current = child;
+  }
+
+  const colors = layoutModule.buildBranchColorMap(root, ["#111111", "#222222"]);
+  assert.equal(colors.size, DEPTH, "every descendant of the single branch entry must be colored");
+  assert.equal(colors.get(`n${DEPTH - 1}`), "#111111");
+});
+
 test("computeLayout keeps balanced mode bounds consistent with placed nodes", () => {
   const root = createNode("root", "根");
   for (let index = 0; index < 12; index += 1) root.children.push(createNode(`b${index}`, `分支 ${index}`));

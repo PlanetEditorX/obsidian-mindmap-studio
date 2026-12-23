@@ -112,6 +112,30 @@ test("cloneDocument and cloneNodeWithFreshIds stay isolated from their source", 
   assert.notEqual(fresh.children[0].id, document.root.children[0].id);
 });
 
+test("documentToMarkdown caches indentation prefixes while keeping deep nesting in order", () => {
+  const DEPTH = 120;
+  const root = { id: "root", text: "根", children: [] };
+  let current = root;
+  for (let index = 0; index < DEPTH; index += 1) {
+    const child = { id: `n${index}`, text: `第${index}层`, children: [] };
+    current.children.push(child);
+    current = child;
+  }
+  const doc = model.normalizeDocument({ title: "缩进", root }, "缩进");
+  const bullets = model.documentToMarkdown(doc).split("\n").filter((line) => line.includes("- "));
+
+  assert.equal(bullets.length, DEPTH);
+  assert.match(bullets[0], /^- /, "first level has no indent");
+  assert.equal(bullets[DEPTH - 1].indexOf("- "), (DEPTH - 1) * 2, "indent grows by exactly two spaces per level");
+  assert.doesNotMatch(modelSource, /"  "\.repeat\(Math\.max\(0, depth - 1\)\)/, "indent prefixes must be cached instead of rebuilt per node");
+});
+
+test("documentToMarkdown walks the tree with an explicit stack", () => {
+  const body = modelSource.slice(modelSource.indexOf("export function documentToMarkdown("), modelSource.indexOf("/** 导入标题中可由文章模式重新生成的常见章节、条目序号。 */"));
+  assert.match(body, /const stack: Array<\{ node: MindMapNode; depth: number \}> = \[\];[\s\S]*while \(stack\.length\)/);
+  assert.doesNotMatch(body, /node\.children\.forEach\(\(child\) => visit\(child, depth \+ 1\)\)/, "deep chains must not rely on the recursive call stack");
+});
+
 test("parseJsonDocument only swallows JSON syntax errors and rethrows everything else", () => {
   const body = modelSource.match(/function parseJsonDocument\(value: string, fallbackTitle: string\): MindMapDocument \| null \{[\s\S]*?\n\}/)?.[0] ?? "";
   assert.ok(body, "parseJsonDocument should remain in model.ts");

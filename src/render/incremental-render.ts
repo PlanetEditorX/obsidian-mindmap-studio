@@ -33,12 +33,16 @@ export interface SpatialViewport {
 export function buildHierarchyFocusOrder(root: MindMapNode, selectedId: string): string[] {
   const parentById = new Map<string, MindMapNode | null>();
   const nodeById = new Map<string, MindMapNode>();
-  const visit = (node: MindMapNode, parent: MindMapNode | null): void => {
+  // 显式栈建索引：深链文档在递归写法下会抛 RangeError，这里与 node-tree 的约定保持一致。
+  const stack: Array<{ node: MindMapNode; parent: MindMapNode | null }> = [{ node: root, parent: null }];
+  while (stack.length) {
+    const { node, parent } = stack.pop()!;
     parentById.set(node.id, parent);
     nodeById.set(node.id, node);
-    node.children.forEach((child) => visit(child, node));
-  };
-  visit(root, null);
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index]!, parent: node });
+    }
+  }
 
   const selected = nodeById.get(selectedId) ?? root;
   const ordered: string[] = [];

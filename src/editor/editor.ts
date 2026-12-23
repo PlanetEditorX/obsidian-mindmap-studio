@@ -1379,14 +1379,21 @@ export class MindMapEditor {
   /**
    * Restores one detached document object from the serialized current revision.
    *
+   * `forceSerialize` 用于 mutation 之后：宿主需要一份隔离副本，但不必先 `JSON.stringify()` 再
+   * `JSON.parse()` 回来。副本改由 `cloneJson()`（structuredClone 优先）生成，字符串快照留给下一次
+   * `captureHistorySnapshot()`，因此每次结构变更少一次全量反序列化。
+   *
    * @param forceSerialize True after a mutation, when the previous revision cache must not be reused.
    * @returns A document object isolated from the editor's mutable model.
    */
   private createDetachedDocumentSnapshot(forceSerialize = false): MindMapDocument {
     this.persistMindMapViewportState();
-    const snapshot = forceSerialize
-      ? this.history.createSnapshot(this.document)
-      : this.currentDocumentSnapshotJson();
+    if (forceSerialize) {
+      // 缓存字符串描述的是修改前文档，必须失效；下一个读取点会重新序列化。
+      this.documentSnapshotJson = null;
+      return cloneJson(this.document);
+    }
+    const snapshot = this.currentDocumentSnapshotJson();
     this.documentSnapshotJson = snapshot;
     return this.history.restoreSnapshot(snapshot);
   }

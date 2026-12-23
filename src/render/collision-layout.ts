@@ -37,11 +37,14 @@ export function resolveLayoutCollisions<T extends CollisionNode>(nodes: T[], ver
 
   const descendants = (root: T): T[] => {
     const result: T[] = [];
-    const visit = (node: T): void => {
+    // 显式栈：碰撞消解会在深链文档上反复收集子树，递归写法既可能栈溢出也更慢。
+    const stack: T[] = [root];
+    while (stack.length) {
+      const node = stack.pop()!;
       result.push(node);
-      for (const child of children.get(node.node.id) ?? []) visit(child);
-    };
-    visit(root);
+      const childList = children.get(node.node.id) ?? [];
+      for (let index = childList.length - 1; index >= 0; index -= 1) stack.push(childList[index]!);
+    }
     return result;
   };
   const moveSubtree = (root: T, offset: number): void => {

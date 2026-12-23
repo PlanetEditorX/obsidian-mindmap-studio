@@ -349,11 +349,18 @@ export function computeLayout(root: MindMapNode, mode: LayoutMode, defaultFontSi
 export function buildBranchColorMap(root: MindMapNode, colors: string[] | undefined): Map<string, string> {
   const result = new Map<string, string>();
   if (!colors?.length) return result;
-  const visit = (node: MindMapNode, color: string): void => {
+  // 显式栈遍历：分支配色按子树整片继承，深链文档不得依赖递归调用栈。
+  const stack: Array<{ node: MindMapNode; color: string }> = [];
+  for (let index = root.children.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: root.children[index]!, color: colors[index % colors.length]! });
+  }
+  while (stack.length) {
+    const { node, color } = stack.pop()!;
     result.set(node.id, color);
-    node.children.forEach((child) => visit(child, color));
-  };
-  root.children.forEach((child, index) => visit(child, colors[index % colors.length]!));
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index]!, color });
+    }
+  }
   return result;
 }
 

@@ -61,6 +61,31 @@ test("resolveReadingLocation falls back to the nearest surviving ancestor", () =
   });
 });
 
+test("reading location helpers survive a chain far deeper than the call stack", () => {
+  const DEPTH = 20000;
+  const root = node("root");
+  let current = root;
+  for (let index = 0; index < DEPTH; index += 1) {
+    const child = node(`n${index}`);
+    current.children.push(child);
+    current = child;
+  }
+  const doc = document(root);
+  const deepest = `n${DEPTH - 1}`;
+
+  const ids = readingLocation.nodeFallbackIds(doc, deepest);
+  assert.equal(ids.length, DEPTH + 1, "target plus every ancestor up to the root");
+  assert.equal(ids[0], deepest);
+  assert.equal(ids[ids.length - 1], "root");
+
+  const resolved = readingLocation.resolveReadingLocation(
+    { filePath: "book.mindmap", nodeIds: [deepest], fallbacks: [], nodeRatio: 0, viewportRatio: 0.35 },
+    [{ filePath: "book.mindmap", document: doc, baseDepth: 0 }],
+    "book.mindmap"
+  );
+  assert.equal(resolved?.nodeId, deepest, "deep nodes must still resolve without recursive lookup");
+});
+
 test("resolveReadingLocation falls back to the parent map when a child file disappears", () => {
   const parent = document(node("book", [node("chapter-link") ]));
   const location = {

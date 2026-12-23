@@ -1267,9 +1267,15 @@ ${block.code.code}
   const rootSuffix = ((_b2 = doc.root.tags) == null ? void 0 : _b2.length) ? ` ${doc.root.tags.map((tag) => `#${tag}`).join(" ")}` : "";
   const lines = [`# ${doc.root.icon ? `${doc.root.icon} ` : ""}${rootTitle}${rootSuffix}`];
   rootBlocks.filter((value) => value !== rootTitle).forEach((value) => lines.push(value));
-  const visit = (node, depth) => {
+  const indentByDepth = [""];
+  const indentFor = (depth) => {
+    const level = Math.max(0, depth - 1);
+    while (indentByDepth.length <= level) indentByDepth.push(`${indentByDepth[indentByDepth.length - 1]}  `);
+    return indentByDepth[level];
+  };
+  const renderNode = (node, depth) => {
     var _a3, _b3, _c;
-    const indent = "  ".repeat(Math.max(0, depth - 1));
+    const indent = indentFor(depth);
     const tags = ((_a3 = node.tags) == null ? void 0 : _a3.length) ? ` ${node.tags.map((tag) => `#${tag}`).join(" ")}` : "";
     const link = node.link ? ` \u2192 ${node.link}` : "";
     const blocks = renderBlocks2(node);
@@ -1278,9 +1284,18 @@ ${block.code.code}
     blocks.filter((value) => value !== firstText).forEach((value) => lines.push(`${indent}  ${value}`));
     if (node.note) lines.push(`${indent}  > ${node.note.replaceAll("\n", " ")}`);
     if (node.submap) lines.push(`${indent}  > \u5B50\u5BFC\u56FE\uFF1A[[${node.submap.path}]]`);
-    node.children.forEach((child) => visit(child, depth + 1));
   };
-  doc.root.children.forEach((child) => visit(child, 1));
+  const stack = [];
+  for (let index = doc.root.children.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: doc.root.children[index], depth: 1 });
+  }
+  while (stack.length) {
+    const { node, depth } = stack.pop();
+    renderNode(node, depth);
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index], depth: depth + 1 });
+    }
+  }
   return lines.join("\n");
 }
 var IMPORTED_OUTLINE_NUMBER_PREFIX = /^(?:\s*(?:(?:[一二三四五六七八九十百千万零〇○]+)[、.．]|[（(][一二三四五六七八九十百千万零〇○0-9]+[）)]|\d+[、.．]|\d+[）)]))+\s*/u;
@@ -4031,13 +4046,15 @@ function resolveLayoutCollisions(nodes, verticalGap) {
     siblings.forEach((node, index) => siblingIndexes.set(node.node.id, index));
   }
   const descendants = (root) => {
+    var _a3;
     const result = [];
-    const visit = (node) => {
-      var _a3;
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop();
       result.push(node);
-      for (const child of (_a3 = children.get(node.node.id)) != null ? _a3 : []) visit(child);
-    };
-    visit(root);
+      const childList = (_a3 = children.get(node.node.id)) != null ? _a3 : [];
+      for (let index = childList.length - 1; index >= 0; index -= 1) stack.push(childList[index]);
+    }
     return result;
   };
   const moveSubtree = (root, offset) => {
@@ -4307,11 +4324,17 @@ function computeLayout(root, mode, defaultFontSize = 14, visualStyle = "card", a
 function buildBranchColorMap(root, colors) {
   const result = /* @__PURE__ */ new Map();
   if (!(colors == null ? void 0 : colors.length)) return result;
-  const visit = (node, color) => {
+  const stack = [];
+  for (let index = root.children.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: root.children[index], color: colors[index % colors.length] });
+  }
+  while (stack.length) {
+    const { node, color } = stack.pop();
     result.set(node.id, color);
-    node.children.forEach((child) => visit(child, color));
-  };
-  root.children.forEach((child, index) => visit(child, colors[index % colors.length]));
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index], color });
+    }
+  }
   return result;
 }
 function edgeWidthForDepth(appearance, depth, maxDepth = 5) {
@@ -4566,12 +4589,15 @@ function buildHierarchyFocusOrder(root, selectedId) {
   var _a2, _b2;
   const parentById = /* @__PURE__ */ new Map();
   const nodeById = /* @__PURE__ */ new Map();
-  const visit = (node, parent) => {
+  const stack = [{ node: root, parent: null }];
+  while (stack.length) {
+    const { node, parent } = stack.pop();
     parentById.set(node.id, parent);
     nodeById.set(node.id, node);
-    node.children.forEach((child) => visit(child, node));
-  };
-  visit(root, null);
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index], parent: node });
+    }
+  }
   const selected = (_a2 = nodeById.get(selectedId)) != null ? _a2 : root;
   const ordered = [];
   const seen = /* @__PURE__ */ new Set();
@@ -9553,25 +9579,31 @@ function resolveByteChunk(weights, edge, direction, byteBudget = ARTICLE_RENDER_
 
 // src/article/reading-location.ts
 var findNode2 = (root, id) => {
-  if (root.id === id) return root;
-  for (const child of root.children) {
-    const found = findNode2(child, id);
-    if (found) return found;
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node.id === id) return node;
+    for (let index = node.children.length - 1; index >= 0; index -= 1) stack.push(node.children[index]);
   }
   return null;
 };
 var findAncestors2 = (root, id) => {
   const path = [];
-  const visit = (node) => {
-    if (node.id === id) return true;
-    for (const child of node.children) {
-      path.push(node);
-      if (visit(child)) return true;
-      path.pop();
+  const stack = [{ node: root, childIndex: 0 }];
+  while (stack.length) {
+    const frame = stack[stack.length - 1];
+    if (frame.node.id === id) return path.slice();
+    if (frame.childIndex >= frame.node.children.length) {
+      stack.pop();
+      if (stack.length) path.pop();
+      continue;
     }
-    return false;
-  };
-  return visit(root) ? path : [];
+    const child = frame.node.children[frame.childIndex];
+    frame.childIndex += 1;
+    path.push(frame.node);
+    stack.push({ node: child, childIndex: 0 });
+  }
+  return [];
 };
 var clampRatio = (value, fallback) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
 function viewportAnchorRatio(nodeTop, nodeHeight, viewportTop, viewportHeight, nodeRatio = 0.5, fallback = 0.35) {
@@ -12184,7 +12216,7 @@ function renderOutlineMode(container, options) {
   });
   renderOutlineContent(page, root, 0, options);
   const list = page.createDiv({ cls: "mms-outline-list" });
-  const visit = (node, depth) => {
+  const renderOutlineRow = (node, depth) => {
     var _a3, _b2, _c, _d, _e, _f, _g;
     const item = list.createDiv({ cls: `mms-outline-item depth-${Math.min(depth, 8)}` });
     item.dataset.nodeId = node.id;
@@ -12233,9 +12265,18 @@ function renderOutlineMode(container, options) {
       else if (!options.readOnly) options.editSelected();
     });
     renderOutlineContent(item, node, depth, options);
-    node.children.forEach((child) => visit(child, depth + 1));
   };
-  root.children.forEach((child) => visit(child, 1));
+  const stack = [];
+  for (let index = root.children.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: root.children[index], depth: 1 });
+  }
+  while (stack.length) {
+    const { node, depth } = stack.pop();
+    renderOutlineRow(node, depth);
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index], depth: depth + 1 });
+    }
+  }
 }
 function renderOutlineContent(container, node, depth, options) {
   var _a2, _b2, _c, _d;
@@ -14641,12 +14682,20 @@ var MindMapEditor = class {
   /**
    * Restores one detached document object from the serialized current revision.
    *
+   * `forceSerialize` 用于 mutation 之后：宿主需要一份隔离副本，但不必先 `JSON.stringify()` 再
+   * `JSON.parse()` 回来。副本改由 `cloneJson()`（structuredClone 优先）生成，字符串快照留给下一次
+   * `captureHistorySnapshot()`，因此每次结构变更少一次全量反序列化。
+   *
    * @param forceSerialize True after a mutation, when the previous revision cache must not be reused.
    * @returns A document object isolated from the editor's mutable model.
    */
   createDetachedDocumentSnapshot(forceSerialize = false) {
     this.persistMindMapViewportState();
-    const snapshot = forceSerialize ? this.history.createSnapshot(this.document) : this.currentDocumentSnapshotJson();
+    if (forceSerialize) {
+      this.documentSnapshotJson = null;
+      return cloneJson(this.document);
+    }
+    const snapshot = this.currentDocumentSnapshotJson();
     this.documentSnapshotJson = snapshot;
     return this.history.restoreSnapshot(snapshot);
   }

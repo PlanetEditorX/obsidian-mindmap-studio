@@ -2131,8 +2131,15 @@ export function documentToMarkdown(doc: MindMapDocument): string {
   const rootSuffix = doc.root.tags?.length ? ` ${doc.root.tags.map((tag) => `#${tag}`).join(" ")}` : "";
   const lines: string[] = [`# ${doc.root.icon ? `${doc.root.icon} ` : ""}${rootTitle}${rootSuffix}`];
   rootBlocks.filter((value) => value !== rootTitle).forEach((value) => lines.push(value));
-  const visit = (node: MindMapNode, depth: number): void => {
-    const indent = "  ".repeat(Math.max(0, depth - 1));
+  // 缩进前缀按层级缓存：每个节点都 `"  ".repeat(depth - 1)` 会让开销变成 O(节点数 × 深度)。
+  const indentByDepth: string[] = [""];
+  const indentFor = (depth: number): string => {
+    const level = Math.max(0, depth - 1);
+    while (indentByDepth.length <= level) indentByDepth.push(`${indentByDepth[indentByDepth.length - 1]}  `);
+    return indentByDepth[level]!;
+  };
+  const renderNode = (node: MindMapNode, depth: number): void => {
+    const indent = indentFor(depth);
     const tags = node.tags?.length ? ` ${node.tags.map((tag) => `#${tag}`).join(" ")}` : "";
     const link = node.link ? ` → ${node.link}` : "";
     const blocks = renderBlocks(node);
@@ -2141,9 +2148,19 @@ export function documentToMarkdown(doc: MindMapDocument): string {
     blocks.filter((value) => value !== firstText).forEach((value) => lines.push(`${indent}  ${value}`));
     if (node.note) lines.push(`${indent}  > ${node.note.replaceAll("\n", " ")}`);
     if (node.submap) lines.push(`${indent}  > 子导图：[[${node.submap.path}]]`);
-    node.children.forEach((child) => visit(child, depth + 1));
   };
-  doc.root.children.forEach((child) => visit(child, 1));
+  // 显式栈前序遍历：输出顺序与递归版一致，且深链文档不会抛 RangeError。
+  const stack: Array<{ node: MindMapNode; depth: number }> = [];
+  for (let index = doc.root.children.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: doc.root.children[index]!, depth: 1 });
+  }
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    renderNode(node, depth);
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index]!, depth: depth + 1 });
+    }
+  }
   return lines.join("\n");
 }
 

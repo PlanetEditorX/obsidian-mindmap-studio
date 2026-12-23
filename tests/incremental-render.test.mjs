@@ -30,6 +30,35 @@ test("hierarchy focus order prioritizes current node, siblings, parent families,
   }
 });
 
+test("hierarchy focus order survives a chain far deeper than the call stack", async () => {
+  const { module, cleanup } = await loadTypeScriptModule(modulePath);
+  try {
+    const DEPTH = 20000;
+    const root = node("root");
+    let current = root;
+    for (let index = 0; index < DEPTH; index += 1) {
+      const child = node(`n${index}`);
+      current.children.push(child);
+      current = child;
+    }
+    const ordered = module.buildHierarchyFocusOrder(root, `n${DEPTH - 1}`);
+    assert.equal(ordered.length, DEPTH + 1);
+    assert.equal(ordered[0], `n${DEPTH - 1}`);
+    assert.equal(ordered[ordered.length - 1], "root");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("collision resolution collects deep subtrees without recursion", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(collisionModulePath, "utf8");
+  const descendants = source.match(/const descendants = \(root: T\): T\[\] => \{[\s\S]*?\n  \};/)?.[0] ?? "";
+  assert.ok(descendants, "descendants helper should stay in collision-layout.ts");
+  assert.doesNotMatch(descendants, /visit\(/, "subtree collection must use an explicit stack, not recursion");
+  assert.match(descendants, /const stack: T\[\] = \[root\];[\s\S]*while \(stack\.length\)/);
+});
+
 test("collision resolution preserves separated layouts and moves overlapping sibling subtrees", async () => {
   const { module, cleanup } = await loadTypeScriptModule(collisionModulePath);
   try {

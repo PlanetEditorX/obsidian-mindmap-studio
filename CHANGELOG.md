@@ -2,6 +2,12 @@
 
 ## 未发布
 
+- 继续收掉大文档的隐藏成本（纯内部改动，格式与交互不变）：
+  - 结构变更（增删/移动节点等）不再对整份文档做「序列化再解析」：`notifyDocumentChange()` 仍向宿主交付隔离副本，但该副本改用 `cloneJson()`（structuredClone 优先）生成，字符串快照留给下一次撤销快照生成，每次结构变更少一次全量 `JSON.parse`。
+  - 剩余递归遍历全部改为显式栈：`buildHierarchyFocusOrder()`、`buildBranchColorMap()`、碰撞消解的子代收集、`reading-location.ts` 的节点/祖先查找、大纲行渲染与 `documentToMarkdown()`；深链文档不再有 `RangeError` 风险，遍历顺序与递归版一致。
+  - `documentToMarkdown()` 的缩进前缀按层级缓存，不再每个节点 `"  ".repeat(depth - 1)`（原成本 O(节点数 × 深度)）。
+  - 测试：新增深链回归（20000 层）与缩进/栈契约断言，`document-snapshot-reuse` 补充「结构变更不再回退 JSON 往返」的契约。
+
 - 文章分页器的「上一节 / 下一节」改为始终落在目标小节起点：翻页会带上一次性「忽略已保存阅读位置」标记（`onOpenMindMap(path, nodeId, true)` → `openMindMapPath` → `openAsMindMap` → `setViewData` 消费），随后仍由 `focusNodeById` 定位到该节起始节点；从目录、父级或链接进入时行为不变，继续恢复上次阅读进度。标记只对本次打开生效，未被消费时立即清空，不会污染后续普通打开。
 
 - 移动端浮动「回到顶部」按钮不再压住 Obsidian 自带底部导航栏：位置改由 `--mms-scroll-top-right` / `--mms-scroll-top-bottom` 变量控制，`body.is-mobile` / `body.is-phone` 与窄屏媒体查询把按钮抬到导航栏之上并叠加 `env(safe-area-inset-*)`；桌面位置不变。

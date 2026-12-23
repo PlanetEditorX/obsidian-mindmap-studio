@@ -58,7 +58,8 @@ export function renderOutlineMode(container: HTMLElement, options: OutlineRender
   renderOutlineContent(page, root, 0, options);
 
   const list = page.createDiv({ cls: "mms-outline-list" });
-  const visit = (node: MindMapNode, depth: number): void => {
+  /** 渲染单个大纲行（不含子节点）；由下方显式栈驱动，深链文档不会递归溢出。 */
+  const renderOutlineRow = (node: MindMapNode, depth: number): void => {
     const item = list.createDiv({ cls: `mms-outline-item depth-${Math.min(depth, 8)}` });
     item.dataset.nodeId = node.id;
     item.style.setProperty("--mms-outline-depth", String(depth));
@@ -103,9 +104,19 @@ export function renderOutlineMode(container: HTMLElement, options: OutlineRender
       else if (!options.readOnly) options.editSelected();
     });
     renderOutlineContent(item, node, depth, options);
-    node.children.forEach((child) => visit(child, depth + 1));
   };
-  root.children.forEach((child) => visit(child, 1));
+  // 前序遍历：逆序入栈保证出栈顺序为父先于子、同级从左到右，DOM 顺序与递归版一致。
+  const stack: Array<{ node: MindMapNode; depth: number }> = [];
+  for (let index = root.children.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: root.children[index]!, depth: 1 });
+  }
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    renderOutlineRow(node, depth);
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push({ node: node.children[index]!, depth: depth + 1 });
+    }
+  }
 }
 
 /** 渲染节点主标题以外的文字、图片、表格、代码、附件文件和备注内容。 */
